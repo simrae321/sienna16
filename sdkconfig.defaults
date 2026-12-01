@@ -1,5 +1,8 @@
 # Sienna 16 for the ESP32-P4 7B: the settings that differ from ESP-IDF's defaults.
-# (sdkconfig is made from this on the first build.)
+# The build makes sdkconfig from this, and sdkconfig isn't kept in git, so a setting that matters
+# goes here (menuconfig changes only the local sdkconfig). Delete sdkconfig to rebuild it from this.
+# The PSRAM's speed (200 MHz) and mode (16-line) and the CPU's 400 MHz are ESP-IDF's own defaults for
+# the P4 in both 5.5 and 6.1.
 CONFIG_IDF_TARGET="esp32p4"
 
 # Bootloader: quiet

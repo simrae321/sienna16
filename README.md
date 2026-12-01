@@ -30,11 +30,12 @@ all working, with a stand-in sine voice in place of the FM engine.
       and 5 V, 3.3 V and GND. It's found on I2C at start-up and set up automatically.
 
 ## Building
-1. Install **ESP-IDF 6.1** (the VS Code ESP-IDF extension is the easiest way).
+1. Install **ESP-IDF 5.5** or **6.1** (the VS Code ESP-IDF extension is the easiest way).
 2. Clone this repository and open the folder in VS Code.
 3. Select the ESP32-P4 target, then **Build**, **Flash** (choose your board's COM port) and **Monitor**.
 
-The board support package and LVGL are downloaded on the first build.
+The board support package and LVGL are downloaded on the first build. The build also makes `sdkconfig`
+from `sdkconfig.defaults`; it isn't kept in git, so the project's settings belong in `sdkconfig.defaults`.
 
 ## Tests on a PC
 The sound engine is plain C, so it can be tested without the board:
