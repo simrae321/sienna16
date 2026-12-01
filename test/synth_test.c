@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 S. Rae
  * SPDX-License-Identifier: Apache-2.0
- * PC test of step 1's stand-in synth and its queue:
- *   cc -O2 -I../main synth_test.c ../main/synth.c -lm -o synth_test && ./synth_test */
+ * PC test of the synth's queue, voices, pedal, bend and volume, playing INIT VOICE (a sine):
+ *   cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c -lm -o synth_test && ./synth_test */
 #include "synth.h"
 #include <stdio.h>
 #include <math.h>
@@ -92,7 +92,7 @@ int main(void)
     off(60);
     run(750);
     CHECK(synth_active_voices() == 1);
-    CHECK(run(10) > 0.05f);
+    CHECK(run(10) > 0.02f);
     msg(0, 0xB0, 64, 0);
     run(750);
     CHECK(synth_active_voices() == 0);
@@ -107,7 +107,7 @@ int main(void)
     msg(0, 0xB0, 7, 127);
     run(200);
     CHECK(synth_master() == 127);
-    CHECK(run(10) > 0.05f);
+    CHECK(run(10) > 0.02f);
     off(60);
 
     /* velocity 0 is a note off */

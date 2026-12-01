@@ -1,0 +1,114 @@
+/*
+ * SPDX-FileCopyrightText: 2026 S. Rae
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/*
+ * One FM voice in the style of the Yamaha DX7 (step 2). Plain C, so it can be tested on a PC.
+ *
+ * A voice is six operators (sine oscillators, each with its own envelope), joined by one of the
+ * DX7's 32 algorithms. Each operator's output either goes to the output (a carrier) or shifts the
+ * phase of another operator (a modulator). One operator in each algorithm feeds back on itself;
+ * in algorithms 4 and 6 the feedback goes round a loop of three or two operators instead.
+ *
+ * Patches use the DX7's own single-voice layout: 155 bytes, in the order of its "VCED" SysEx data
+ * (see FM_* below). Step 3 unpacks the 32-voice banks of .syx files into this.
+ *
+ * Done here (step 2):
+ *   - frequency: ratio (coarse 0.5..31, fine) or fixed (1 Hz .. 9.772 kHz), and detune;
+ *   - the output level, on the DX7's curve (0.75 dB a step from level 20 up; steeper below);
+ *   - the 4-rate, 4-level envelopes, with keyboard rate scaling;
+ *   - the 32 algorithms and feedback 0..7; oscillator key sync; transpose.
+ * Left for step 4: velocity sensitivity, keyboard level scaling, the LFO and the pitch envelope.
+ *
+ * Units, as on the DX7: an operator's amplitude is kept as a level on a log scale (256 steps to a
+ * doubling). A modulator at full level shifts its carrier's phase by up to 2 cycles (4 pi radians).
+ */
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#define FM_OPS        6
+#define FM_BLOCK      32                /* samples worked out at a time (0.67 ms) */
+#define FM_VOICE_SIZE 155               /* one voice, unpacked */
+#define FM_NAME_LEN   10
+
+/* Each operator's 21 bytes, in the patch from operator 6 down to operator 1. */
+enum {
+    FM_OP_R1, FM_OP_R2, FM_OP_R3, FM_OP_R4,     /* envelope rates, 0..99 */
+    FM_OP_L1, FM_OP_L2, FM_OP_L3, FM_OP_L4,     /* envelope levels, 0..99 */
+    FM_OP_BP, FM_OP_LD, FM_OP_RD, FM_OP_LC, FM_OP_RC,   /* level scaling (step 4) */
+    FM_OP_RS,                                   /* rate scaling, 0..7 */
+    FM_OP_AMS,                                  /* amplitude modulation sensitivity (step 4) */
+    FM_OP_KVS,                                  /* key velocity sensitivity (step 4) */
+    FM_OP_OL,                                   /* output level, 0..99 */
+    FM_OP_MODE,                                 /* 0 ratio, 1 fixed */
+    FM_OP_FC, FM_OP_FF,                         /* frequency: coarse 0..31, fine 0..99 */
+    FM_OP_DET,                                  /* detune 0..14, 7 = none */
+    FM_OP_SIZE
+};
+/* ... then the voice's own settings. */
+enum {
+    FM_PR1 = FM_OPS * FM_OP_SIZE,               /* pitch envelope rates and levels (step 4) */
+    FM_PL1 = FM_PR1 + 4,
+    FM_ALG = FM_PL1 + 4,                        /* algorithm, 0..31 (shown as 1..32) */
+    FM_FB,                                      /* feedback, 0..7 */
+    FM_OKS,                                     /* oscillator key sync: restart the phases with each note */
+    FM_LFS, FM_LFD, FM_LPMD, FM_LAMD, FM_LFKS, FM_LFW, FM_LPMS,    /* the LFO (step 4) */
+    FM_TRNSP,                                   /* transpose, 0..48, 24 = none */
+    FM_NAME,                                    /* 10 characters */
+};
+
+/* the offset of operator op's parameter p (op 1..6, as the DX7 numbers them) */
+static inline int fm_op_offset(int op, int p) { return (FM_OPS - op) * FM_OP_SIZE + p; }
+
+typedef struct {
+    float level;                        /* where the envelope is now: log scale, 256 to a doubling */
+    float target;                       /* where this stage is heading */
+    int stage;                          /* 0..3: rates 1..4 (3 is the release); 4: finished */
+    bool rising;
+    float rate;                         /* how fast, in level steps a sample */
+    int qrate_add;                      /* rate scaling for this note */
+    float out_level;                    /* the operator's output level, on the envelope's scale */
+} fm_env_t;
+
+typedef struct {
+    uint32_t phase, inc;                /* a full cycle is 2^32 */
+    float gain;                         /* the amplitude at the end of the last block */
+    fm_env_t env;
+} fm_op_t;
+
+typedef struct {
+    const uint8_t *patch;               /* FM_VOICE_SIZE bytes; must stay put while the voice sounds */
+    fm_op_t op[FM_OPS];                 /* [0] is operator 1 */
+    float fb1, fb2;                     /* the last two outputs of the operator fed back */
+    int note;                           /* the key played, before transpose */
+    bool held;                          /* the key, or the pedal, is holding it */
+    bool active;
+} fm_voice_t;
+
+void fm_init(float sample_rate);
+
+/* Start a note (vel is for step 4). A voice already sounding carries on from where its envelopes are. */
+void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel);
+void fm_voice_off(fm_voice_t *v);                       /* the key let go: the envelopes' 4th stage */
+void fm_voice_pitch(fm_voice_t *v, float ratio);        /* pitch bend: ratio-mode operators only */
+/* Add FM_BLOCK samples to out. Returns false once the voice has finished (and sets active false). */
+bool fm_voice_render(fm_voice_t *v, float *out);
+
+/* A carrier at full level, as a sample (each voice is this much at most per carrier). */
+#define FM_CARRIER_GAIN (1.0f / 32.0f)
+
+/* For the screen and the tests: what each algorithm joins (op 1..6; alg 0..31). */
+bool fm_alg_carrier(int alg, int op);
+unsigned fm_alg_mods(int alg, int op);          /* bit k-1 set: operator k modulates op */
+int fm_alg_fb_op(int alg);                      /* the operator whose input takes the feedback */
+int fm_alg_fb_src(int alg);                     /* the operator whose output is fed back */
+
+/* The DX7's output level curve, 0..99 to 0..127 (in 0.75 dB steps). */
+int fm_scale_level(int level);
+/* An envelope rate, 0..99, with rate scaling added, to level steps a second (for the tests). */
+float fm_rate_per_s(int rate, int qrate_add);
+/* A voice's name, as a C string (cap at least FM_NAME_LEN + 1). */
+void fm_patch_name(const uint8_t *patch, char *out, int cap);
+/* The DX7's INIT VOICE: algorithm 1, operator 1 alone at full level. */
+void fm_init_voice(uint8_t *patch);

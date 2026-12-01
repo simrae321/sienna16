@@ -4,12 +4,13 @@ A 16-voice FM synthesiser in the style of the Yamaha DX7, for the **Waveshare
 ESP32-P4-WIFI6-Touch-LCD-7B**. You play it from any class-compliant USB MIDI keyboard, and the board's
 7" touchscreen is its front panel. It's Amber 16's sibling, on the same hardware.
 
-**Work in progress.** This is the skeleton: the board, the screen, the keyboard and the sound out are
-all working, with a stand-in sine voice in place of the FM engine.
+**Work in progress.** The FM engine is in (step 2): six operators, all 32 algorithms, feedback and
+the DX7's envelopes, with eight built-in sounds to choose from on the screen or by program change.
+Velocity, the LFO, keyboard scaling and loading patch banks are still to come.
 
 ## The plan
-1. **The skeleton** (this version): the screen, USB MIDI, the DACs and the microSD card, with a stand-in voice.
-2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes.
+1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
+2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes. *Done.*
 3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them.
 4. **The rest of the voice:** 16 voices, keyboard scaling, velocity, the LFO and the pitch envelope.
 5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb.
@@ -38,11 +39,15 @@ The board support package and LVGL are downloaded on the first build. The build 
 from `sdkconfig.defaults`; it isn't kept in git, so the project's settings belong in `sdkconfig.defaults`.
 
 ## Tests on a PC
-The sound engine is plain C, so it can be tested without the board:
+The sound engine is plain C, so it can be tested without the board. `fm_test` checks the engine
+against theory (pitches, Bessel sidebands for a known modulation depth, envelope timings, all 32
+algorithms, feedback) and writes `patches.wav`, a demo of the built-in sounds.
 
 ```
 cd test
-cc -O2 -I../main synth_test.c ../main/synth.c -lm -o synth_test
+cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c -lm -o fm_test
+./fm_test
+cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c -lm -o synth_test
 ./synth_test
 ```
 

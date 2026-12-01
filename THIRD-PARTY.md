@@ -18,6 +18,12 @@ others) under their own permissive licences, which the synth doesn't use directl
 
 Each component's own `LICENSE` file is in `managed_components/` after a build.
 
+## Published measurements of the DX7
+The FM engine (`main/fm.c`) is this project's own code. Its level, envelope, feedback and detune
+curves follow the DX7's measured behaviour as published in the Music Synthesizer for Android project
+by Raph Levien (Apache 2.0), which the Dexed emulator also uses, including the output-level table
+below level 20.
+
 ## Trademarks
 Yamaha and DX7 are trademarks of Yamaha Corporation. Sienna 16 is an independent project, not
 connected with or endorsed by Yamaha. It reads patch banks in the DX7's published SysEx format; no

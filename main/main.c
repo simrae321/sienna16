@@ -8,7 +8,7 @@
  *   USB MIDI keyboard ──> usb_midi ──┬──> synth ──> audio_out (the board's codec and an I2S DAC, ~4 ms)
  *                                    └──> ui (the keys held, on the screen)
  *
- * Step 1, the skeleton: the board, the screen, the keyboard and the sound out, with a stand-in engine.
+ * Step 2: the FM engine (fm.c), with built-in sounds (patches.c).
  */
 #include "esp_log.h"
 #include "esp_app_desc.h"
@@ -16,6 +16,8 @@
 #include "usb_core.h"
 #include "usb_midi.h"
 #include "synth.h"
+#include "fm.h"
+#include "patches.h"
 #include "audio_out.h"
 #include "ui.h"
 #include "nvs_flash.h"
@@ -58,6 +60,9 @@ void app_main(void)
     ram_note("after USB and the screen");
 
     synth_init(AUDIO_RATE);
+    static uint8_t first[FM_VOICE_SIZE];          /* the first built-in sound (the screen shows the same) */
+    patches_get(0, first);
+    synth_set_patch(first);
     if (disp) {
         ui_start();
         board_brightness(100);  /* the BSP starts the backlight low: full */
