@@ -1,0 +1,517 @@
+/*
+ * SPDX-FileCopyrightText: 2026 S. Rae
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/* The screen: see ui.h. Everything here runs on the screen's (LVGL's) task, apart from ui_midi(). */
+#include "ui.h"
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <dirent.h>
+#include "lvgl.h"
+#include "board.h"
+#include "usb_midi.h"
+#include "audio_out.h"
+#include "synth.h"
+#include "sd.h"
+#ifdef ESP_PLATFORM
+#include "esp_app_desc.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#define APP_VERSION() (esp_app_get_description()->version)
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+#define LOCK()   taskENTER_CRITICAL(&s_mux)
+#define UNLOCK() taskEXIT_CRITICAL(&s_mux)
+/* A watchdog for the screen. If its task stops running (no refresh for 4 s), another task writes
+ * every task's state and CPU use to the log, so a frozen screen says what it's waiting for. */
+static volatile uint32_t s_ui_beat;
+static void ui_watch_task(void *arg)
+{
+    (void)arg;
+    uint32_t last = 0;
+    int still = 0;
+    bool told = false;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        uint32_t b = s_ui_beat;
+        if (b != last) {
+            if (told) ESP_LOGW("ui", "the screen is running again");
+            last = b; still = 0; told = false;
+            continue;
+        }
+        if (++still < 4 || told) continue;
+        told = true;
+        ESP_LOGE("ui", "the screen has stopped (no refresh for %d s); the tasks:", still);
+        char *buf = heap_caps_malloc(3072, MALLOC_CAP_SPIRAM);
+        if (buf) {
+            vTaskList(buf);
+            printf("Name          State Prio Stack  # Core\n%s\n", buf);
+            vTaskGetRunTimeStats(buf);
+            printf("Task            Run time     %%\n%s\n", buf);
+            heap_caps_free(buf);
+        }
+    }
+}
+#define UI_BEAT() (s_ui_beat++)
+#else
+#define APP_VERSION() "0.1"
+#define LOCK()
+#define UNLOCK()
+#define UI_BEAT()
+#endif
+
+#define KEY_LO 36                               /* C2 ... */
+#define KEY_HI 96                               /* ... C7: the KeyLab 49's range, with an octave to spare */
+
+/* ------------------------------------------------------------ what the keyboard has sent */
+typedef struct {
+    uint8_t vel[128];                           /* held notes' velocities, 0 = up */
+    int bend;                                   /* -8192 .. 8191 */
+    uint8_t mod, pedal;
+    uint8_t volume;                             /* CC 7 or fader 9 (CC 85), for the slider */
+    unsigned vol_moves;                         /* goes up when it moves */
+    unsigned changes;                           /* goes up with every message */
+} mon_t;
+
+static mon_t s_m;                               /* written by the USB task, under the lock */
+
+void ui_midi(const midi_msg_t *m)
+{
+    if (m->status >= 0xF8 || m->cable != 0) return;   /* clock, and the KeyLab's DAW port */
+    LOCK();
+    switch (MIDI_TYPE(m)) {
+    case MIDI_NOTE_ON:
+        if (m->d2) { s_m.vel[m->d1] = m->d2; break; }
+        __attribute__((fallthrough));
+    case MIDI_NOTE_OFF:
+        s_m.vel[m->d1] = 0;
+        break;
+    case MIDI_CC:
+        if (m->d1 == 1) s_m.mod = m->d2;
+        else if (m->d1 == 64) s_m.pedal = m->d2;
+        else if (m->d1 == 7 || m->d1 == 85) { s_m.volume = m->d2; s_m.vol_moves++; }
+        else if (m->d1 == 120 || m->d1 == 123) memset(s_m.vel, 0, sizeof(s_m.vel));
+        break;
+    case MIDI_BEND:
+        s_m.bend = ((m->d2 << 7) | m->d1) - 8192;
+        break;
+    }
+    s_m.changes++;
+    UNLOCK();
+}
+
+/* ------------------------------------------------------------ building blocks */
+#define C_BG      0x101418
+#define C_PANEL   0x1A2026
+#define C_LINE    0x2C343C
+#define C_KEY     0x262D34
+#define C_TEXT    0xE6EAEE
+#define C_DIM     0x8A949E
+#define C_ACCENT  0xE8794A                     /* sienna */
+#define C_OK      0x4CD08A
+#define C_BLUE    0x6AB7FF
+
+static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static lv_obj_t *text(lv_obj_t *parent, int x, int y, const lv_font_t *f, uint32_t col, const char *s)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_pos(l, x, y);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
+    lv_label_set_text(l, s);
+    return l;
+}
+
+static lv_obj_t *centred(lv_obj_t *parent, int y, int w, const lv_font_t *f, uint32_t col, const char *s)
+{
+    lv_obj_t *l = text(parent, 0, y, f, col, s);
+    lv_obj_set_width(l, w);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+    return l;
+}
+
+static lv_obj_t *bar(lv_obj_t *parent, int x, int y, int w, int h, int lo, int hi, uint32_t col)
+{
+    lv_obj_t *b = lv_bar_create(parent);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_bar_set_range(b, lo, hi);
+    lv_obj_set_style_radius(b, 3, 0);
+    lv_obj_set_style_radius(b, 3, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(b, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(col), LV_PART_INDICATOR);
+    lv_obj_set_style_anim_duration(b, 0, 0);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    return b;
+}
+
+static lv_obj_t *button(lv_obj_t *parent, int x, int y, int w, int h, const char *label, lv_event_cb_t cb, void *arg)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_style_bg_color(b, lv_color_hex(C_KEY), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(C_LINE), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(b, 8, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, label);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(C_TEXT), 0);
+    lv_obj_center(l);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, arg);
+    return b;
+}
+
+static lv_obj_t *slider(lv_obj_t *parent, int x, int y, int w, int lo, int hi, int v, lv_event_cb_t cb)
+{
+    lv_obj_t *s = lv_slider_create(parent);
+    lv_obj_set_pos(s, x, y);
+    lv_obj_set_size(s, w, 14);
+    lv_slider_set_range(s, lo, hi);
+    lv_slider_set_value(s, v, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_color(s, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s, lv_color_hex(C_TEXT), LV_PART_KNOB);
+    lv_obj_set_ext_click_area(s, 16);
+    lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    return s;
+}
+
+/* a panel with a heading, and room for two lines of text */
+static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, const char *title, lv_obj_t **line1, lv_obj_t **line2)
+{
+    lv_obj_t *p = box(parent, x, y, w, h, C_PANEL);
+    lv_obj_set_style_radius(p, 10, 0);
+    text(p, 16, 12, &lv_font_montserrat_12, C_DIM, title);
+    *line1 = text(p, 16, 34, &lv_font_montserrat_22, C_TEXT, "");
+    lv_obj_set_width(*line1, w - 32);
+    lv_label_set_long_mode(*line1, LV_LABEL_LONG_DOT);
+    *line2 = text(p, 16, 66, &lv_font_montserrat_16, C_DIM, "");
+    lv_obj_set_width(*line2, w - 32);
+    lv_label_set_long_mode(*line2, LV_LABEL_LONG_DOT);
+    return p;
+}
+
+/* ------------------------------------------------------------ the keyboard picture */
+static lv_obj_t *s_key[128];
+static uint8_t s_shown_vel[128];
+
+static bool is_black(int n) { int k = n % 12; return k == 1 || k == 3 || k == 6 || k == 8 || k == 10; }
+
+static const char *note_name(int n, char *buf, size_t cap)
+{
+    static const char *names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    snprintf(buf, cap, "%s%d", names[n % 12], n / 12 - 1);      /* MIDI 60 = C4 */
+    return buf;
+}
+
+static void key_colour(int n, uint8_t vel)
+{
+    if (!s_key[n]) return;
+    uint32_t c = vel ? C_ACCENT : is_black(n) ? 0x15181B : 0xF2F2EE;
+    lv_obj_set_style_bg_color(s_key[n], lv_color_hex(c), 0);
+    lv_obj_set_style_bg_opa(s_key[n], vel ? (lv_opa_t)(130 + vel) : LV_OPA_COVER, 0);   /* brighter for harder */
+}
+
+static void build_keyboard(lv_obj_t *scr, int x, int y0, int w, int h)
+{
+    int whites = 0;
+    for (int n = KEY_LO; n <= KEY_HI; n++) whites += !is_black(n);
+    const int kw = (w - 4) / whites, left = x + (w - kw * whites) / 2, bw = kw * 6 / 10, bh = h * 6 / 10;
+    lv_obj_t *kbd = box(scr, left - 2, y0 - 2, kw * whites + 4, h + 4, 0x000000);
+    int wx = 0;
+    for (int n = KEY_LO; n <= KEY_HI; n++)          /* white keys first, so the black ones sit on top */
+        if (!is_black(n)) {
+            s_key[n] = box(kbd, 2 + wx * kw, 2, kw - 2, h, 0xF2F2EE);
+            lv_obj_set_style_radius(s_key[n], 3, 0);
+            if (n % 12 == 0) {
+                char nn[8];
+                centred(s_key[n], h - 18, kw - 2, &lv_font_montserrat_12, 0x60666C, note_name(n, nn, sizeof(nn)));
+            }
+            wx++;
+        }
+    wx = 0;
+    for (int n = KEY_LO; n <= KEY_HI; n++) {
+        if (!is_black(n)) { wx++; continue; }
+        s_key[n] = box(kbd, 2 + wx * kw - bw / 2 - 1, 2, bw, bh, 0x15181B);
+        lv_obj_set_style_radius(s_key[n], 2, 0);
+    }
+}
+
+/* ------------------------------------------------------------ the microSD card */
+static lv_obj_t *s_sd1, *s_sd2;
+
+static int count_syx(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t l = strlen(e->d_name);
+        if (l > 4 && !strcasecmp(e->d_name + l - 4, ".syx") && e->d_name[0] != '.') n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static void check_card(lv_event_t *e)
+{
+    (void)e;
+    char msg[64], b[96];
+    if (!sd_mount(msg, sizeof(msg))) {
+        lv_label_set_text(s_sd1, msg);
+        lv_obj_set_style_text_color(s_sd1, lv_color_hex(C_ACCENT), 0);
+        lv_label_set_text(s_sd2, "Put a FAT-formatted card in the slot, then Check");
+        return;
+    }
+    int top = count_syx(SD_ROOT), ours = count_syx(SD_DIR);
+    sd_unmount();
+    lv_label_set_text(s_sd1, "Card found");
+    lv_obj_set_style_text_color(s_sd1, lv_color_hex(C_OK), 0);
+    if (top + ours == 0) snprintf(b, sizeof(b), "No .syx banks on it yet");
+    else snprintf(b, sizeof(b), "%d .syx bank%s (%d at the top, %d in /sienna)", top + ours, top + ours == 1 ? "" : "s", top, ours);
+    lv_label_set_text(s_sd2, b);
+}
+
+/* ------------------------------------------------------------ the name, at start-up */
+static lv_obj_t *s_splash;
+static void splash_gone(lv_timer_t *t)
+{
+    (void)t;
+    if (s_splash) { lv_obj_delete_async(s_splash); s_splash = NULL; }
+}
+static void splash_tap(lv_event_t *e) { (void)e; splash_gone(NULL); }
+static void splash_fade(lv_timer_t *t)
+{
+    (void)t;
+    if (s_splash) lv_obj_fade_out(s_splash, 400, 0);
+    lv_timer_t *g = lv_timer_create(splash_gone, 450, NULL);
+    lv_timer_set_repeat_count(g, 1);
+}
+static void build_splash(void)
+{
+    s_splash = box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    lv_obj_add_flag(s_splash, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_splash, splash_tap, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *name = lv_label_create(s_splash);
+    lv_label_set_text(name, "SIENNA 16");
+    lv_obj_set_style_text_font(name, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(name, lv_color_hex(C_ACCENT), 0);
+    lv_obj_set_style_text_letter_space(name, 4, 0);
+    lv_obj_set_style_transform_scale(name, 3 * 256, 0);         /* three times the largest font */
+    lv_obj_update_layout(name);
+    lv_obj_set_style_transform_pivot_x(name, lv_obj_get_width(name) / 2, 0);
+    lv_obj_set_style_transform_pivot_y(name, lv_obj_get_height(name) / 2, 0);
+    lv_obj_align(name, LV_ALIGN_CENTER, 0, -60);
+    box(s_splash, 312, 330, 400, 3, C_ACCENT);                  /* a sienna rule */
+    lv_obj_t *sub = lv_label_create(s_splash);
+    lv_label_set_text(sub, "FM synthesiser");
+    lv_obj_set_style_text_font(sub, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(sub, lv_color_hex(C_TEXT), 0);
+    lv_obj_align(sub, LV_ALIGN_CENTER, 0, 70);
+    char b[64];
+    snprintf(b, sizeof(b), "S. Rae   |   2026   |   version %s", APP_VERSION());
+    lv_obj_t *by = lv_label_create(s_splash);
+    lv_label_set_text(by, b);
+    lv_obj_set_style_text_font(by, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(by, lv_color_hex(C_DIM), 0);
+    lv_obj_align(by, LV_ALIGN_CENTER, 0, 110);
+    lv_timer_t *t = lv_timer_create(splash_fade, 2200, NULL);
+    lv_timer_set_repeat_count(t, 1);
+}
+
+/* ------------------------------------------------------------ the page */
+static lv_obj_t *s_kb1, *s_kb2, *s_dac1, *s_dac2;
+static lv_obj_t *s_bend, *s_bend_v, *s_mod, *s_mod_v, *s_pedal;
+static lv_obj_t *s_vol, *s_vol_v, *s_spk_v;
+enum { ST_VOICES, ST_QUEUE, ST_AUDIO, ST_LATE, ST_N };
+static lv_obj_t *s_stat[ST_N];
+static const int16_t s_stat_x[ST_N] = { 500, 642, 790, 940 };
+static const int16_t s_stat_w[ST_N] = { 120, 130, 135, 80 };
+static unsigned s_vol_seen;
+
+static void show_volume(int v)
+{
+    char b[16];
+    snprintf(b, sizeof(b), "%d", v);
+    lv_label_set_text(s_vol_v, b);
+}
+
+static void volume_cb(lv_event_t *e)
+{
+    int v = lv_slider_get_value(lv_event_get_target_obj(e));
+    synth_set_master(v);
+    show_volume(v);
+}
+
+static void speaker_cb(lv_event_t *e)
+{
+    int v = lv_slider_get_value(lv_event_get_target_obj(e));
+    audio_out_volume(v);
+    char b[16];
+    snprintf(b, sizeof(b), "%d %%", v);
+    lv_label_set_text(s_spk_v, b);
+}
+
+static void refresh(lv_timer_t *t)
+{
+    (void)t;
+    UI_BEAT();
+    static unsigned seen = ~0u;
+    mon_t m;
+    LOCK();
+    if (s_m.changes == seen) { UNLOCK(); return; }
+    m = s_m;
+    UNLOCK();
+    seen = m.changes;
+    for (int n = KEY_LO; n <= KEY_HI; n++)
+        if (m.vel[n] != s_shown_vel[n]) { s_shown_vel[n] = m.vel[n]; key_colour(n, m.vel[n]); }
+    char b[24];
+    lv_bar_set_value(s_bend, m.bend, LV_ANIM_OFF);
+    snprintf(b, sizeof(b), "%+.2f", m.bend * 2.0 / 8192);
+    lv_label_set_text(s_bend_v, b);
+    lv_bar_set_value(s_mod, m.mod, LV_ANIM_OFF);
+    snprintf(b, sizeof(b), "%d %%", m.mod * 100 / 127);
+    lv_label_set_text(s_mod_v, b);
+    lv_obj_set_style_bg_color(s_pedal, lv_color_hex(m.pedal >= 64 ? C_ACCENT : C_LINE), 0);
+    if (m.vol_moves != s_vol_seen) {                    /* the keyboard's volume moves the slider */
+        s_vol_seen = m.vol_moves;
+        lv_slider_set_value(s_vol, m.volume, LV_ANIM_OFF);
+        show_volume(m.volume);
+    }
+}
+
+static void refresh_slow(lv_timer_t *t)
+{
+    (void)t;
+    char buf[160];
+    usb_midi_status_t st;
+    usb_midi_status(&st);
+    if (st.connected) {
+        lv_label_set_text(s_kb1, st.name);
+        lv_obj_set_style_text_color(s_kb1, lv_color_hex(C_OK), 0);
+        snprintf(buf, sizeof(buf), "%s speed, %u port%s, %lu messages", st.high_speed ? "High" : "Full",
+                 st.cables, st.cables == 1 ? "" : "s", st.packets);
+    } else {
+        lv_label_set_text(s_kb1, "Plug in the keyboard");
+        lv_obj_set_style_text_color(s_kb1, lv_color_hex(C_ACCENT), 0);
+        snprintf(buf, sizeof(buf), "%s", st.problem[0] ? st.problem : "In the USB-A port");
+    }
+    lv_label_set_text(s_kb2, buf);
+
+    audio_stats_t a;
+    audio_out_stats(&a);
+    lv_label_set_text(s_dac1, audio_out_dac_name());
+    snprintf(buf, sizeof(buf), "and the board's speaker  |  %d kHz", 48);
+    lv_label_set_text(s_dac2, buf);
+    char sb[ST_N][40];
+    snprintf(sb[ST_VOICES], sizeof sb[0], "Voices %d/%d", synth_active_voices(), SYNTH_VOICES);
+    snprintf(sb[ST_QUEUE], sizeof sb[0], "Queue %.1f ms", (double)a.latency_ms);
+    snprintf(sb[ST_AUDIO], sizeof sb[0], "Audio %d %% (%d)", (int)(a.load * 100 + 0.5f), (int)(a.load_peak * 100 + 0.5f));
+    snprintf(sb[ST_LATE], sizeof sb[0], "Late %lu", (unsigned long)a.late);
+    for (int i = 0; i < ST_N; i++)
+        if (strcmp(lv_label_get_text(s_stat[i]), sb[i])) lv_label_set_text(s_stat[i], sb[i]);   /* only what changed */
+}
+
+void ui_start(void)
+{
+    memset(&s_m, 0, sizeof(s_m));
+    memset(s_shown_vel, 0, sizeof(s_shown_vel));
+
+    ui_lock(-1);
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* top: the name, and what this build is */
+    lv_obj_t *n = text(scr, 16, 14, &lv_font_montserrat_28, C_ACCENT, "SIENNA 16");
+    lv_obj_set_style_text_letter_space(n, 3, 0);
+    char b[64];
+    snprintf(b, sizeof(b), "version %s", APP_VERSION());
+    lv_obj_t *v = text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
+    lv_obj_set_width(v, 1008);
+    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "The skeleton: a stand-in sine voice. The FM engine comes next.");
+
+    /* what's connected */
+    panel(scr, 12, 64, 496, 104, "KEYBOARD", &s_kb1, &s_kb2);
+    panel(scr, 516, 64, 496, 104, "SOUND OUT", &s_dac1, &s_dac2);
+    lv_obj_t *sd = panel(scr, 12, 176, 1000, 104, "MICROSD CARD", &s_sd1, &s_sd2);
+    lv_obj_set_width(s_sd1, 800);
+    lv_obj_set_width(s_sd2, 800);
+    lv_label_set_text(s_sd1, "Not checked yet");
+    lv_label_set_text(s_sd2, "Patch banks (.syx files) will be loaded from here");
+    button(sd, 1000 - 16 - 140, 28, 140, 48, "Check", check_card, NULL);
+
+    /* the keys as they're played */
+    build_keyboard(scr, 12, 296, 1000, 110);
+
+    /* the wheels and pedal */
+    int yb = 430;
+    text(scr, 16, yb, &lv_font_montserrat_12, C_DIM, "PITCH BEND");
+    s_bend = bar(scr, 16, yb + 20, 200, 14, -8192, 8191, C_BLUE);
+    lv_bar_set_mode(s_bend, LV_BAR_MODE_SYMMETRICAL);
+    s_bend_v = text(scr, 16, yb, &lv_font_montserrat_12, C_TEXT, "+0.00");
+    lv_obj_set_width(s_bend_v, 200);
+    lv_obj_set_style_text_align(s_bend_v, LV_TEXT_ALIGN_RIGHT, 0);
+    text(scr, 240, yb, &lv_font_montserrat_12, C_DIM, "MOD WHEEL");
+    s_mod = bar(scr, 240, yb + 20, 200, 14, 0, 127, C_BLUE);
+    s_mod_v = text(scr, 240, yb, &lv_font_montserrat_12, C_TEXT, "0 %");
+    lv_obj_set_width(s_mod_v, 200);
+    lv_obj_set_style_text_align(s_mod_v, LV_TEXT_ALIGN_RIGHT, 0);
+    text(scr, 464, yb, &lv_font_montserrat_12, C_DIM, "SUSTAIN");
+    s_pedal = box(scr, 464, yb + 20, 64, 14, C_LINE);
+    lv_obj_set_style_radius(s_pedal, 7, 0);
+
+    /* the volumes: the synth's (fader 9 or CC 7 move it too) and the speaker's */
+    text(scr, 560, yb, &lv_font_montserrat_12, C_DIM, "VOLUME  (fader 9)");
+    s_vol = slider(scr, 560, yb + 20, 200, 0, 127, synth_master(), volume_cb);
+    s_vol_v = text(scr, 560, yb, &lv_font_montserrat_12, C_TEXT, "");
+    lv_obj_set_width(s_vol_v, 200);
+    lv_obj_set_style_text_align(s_vol_v, LV_TEXT_ALIGN_RIGHT, 0);
+    show_volume(synth_master());
+    text(scr, 796, yb, &lv_font_montserrat_12, C_DIM, "SPEAKER");
+    slider(scr, 796, yb + 20, 200, 0, 100, 60, speaker_cb);
+    s_spk_v = text(scr, 796, yb, &lv_font_montserrat_12, C_TEXT, "60 %");
+    lv_obj_set_width(s_spk_v, 200);
+    lv_obj_set_style_text_align(s_spk_v, LV_TEXT_ALIGN_RIGHT, 0);
+
+    /* bottom: how the sound is doing, each figure in its own place */
+    box(scr, 12, 540, 1000, 1, C_LINE);
+    text(scr, 16, 556, &lv_font_montserrat_16, C_DIM, "Sienna 16  |  S. Rae 2026");
+    for (int i = 0; i < ST_N; i++) {
+        s_stat[i] = text(scr, s_stat_x[i], 556, &lv_font_montserrat_16, C_DIM, "");
+        lv_obj_set_width(s_stat[i], s_stat_w[i]);
+        lv_label_set_long_mode(s_stat[i], LV_LABEL_LONG_CLIP);
+        text(scr, s_stat_x[i] - 13, 556, &lv_font_montserrat_16, 0x5A646E, "|");
+    }
+
+    s_m.changes = 1;                                    /* draw it all once */
+    lv_timer_create(refresh, 16, NULL);
+#ifdef ESP_PLATFORM
+    xTaskCreatePinnedToCore(ui_watch_task, "uiwatch", 4096, NULL, 2, NULL, 1);   /* the other core: it must run when the screen can't */
+#endif
+    lv_timer_create(refresh_slow, 200, NULL);
+    refresh(NULL);
+    refresh_slow(NULL);
+    build_splash();
+    ui_unlock();
+}

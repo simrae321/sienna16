@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 S. Rae
+# SPDX-License-Identifier: Apache-2.0
+idf_component_register(
+    SRCS "main.c" "board.c" "lv_mem_psram.c" "usb_core.c" "usb_midi.c" "synth.c" "sd.c" "audio_out.c" "ui.c"
+    INCLUDE_DIRS "."
+)
+
+# LVGL calls the PSRAM memory functions in lv_mem_psram.c, but it is linked after
+# this component, so make sure the linker keeps them.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u lv_malloc_core")
