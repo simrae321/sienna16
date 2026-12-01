@@ -1,0 +1,10 @@
+Sienna 16, an FM synthesiser for the ESP32-P4
+Copyright 2026 S. Rae
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is built with software by others, downloaded by the build, under their own licences:
+  - ESP-IDF and Espressif components (esp_codec_dev, esp_lvgl_adapter, USB host),
+    Copyright Espressif Systems (Shanghai) CO LTD (Apache 2.0)
+  - Waveshare's board support package for the ESP32-P4-WIFI6-Touch-LCD-7B (Apache 2.0)
+  - LVGL, Copyright LVGL Kft (MIT licence)

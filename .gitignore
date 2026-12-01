@@ -1,0 +1,22 @@
+# Build output and downloaded components
+build/
+build-*/
+managed_components/
+dependencies.lock
+
+# Local configuration files made by menuconfig and editors
+sdkconfig.old
+.vscode/
+.clangd
+*.zip
+
+# Files the tests write
+test/*.wav
+test/*.mid
+test/**/sw
+*.exe
+
+# Editor and OS clutter
+.DS_Store
+Thumbs.db
+*~

@@ -1,0 +1,49 @@
+# Sienna 16
+
+A 16-voice FM synthesiser in the style of the Yamaha DX7, for the **Waveshare
+ESP32-P4-WIFI6-Touch-LCD-7B**. You play it from any class-compliant USB MIDI keyboard, and the board's
+7" touchscreen is its front panel. It's Amber 16's sibling, on the same hardware.
+
+**Work in progress.** This is the skeleton: the board, the screen, the keyboard and the sound out are
+all working, with a stand-in sine voice in place of the FM engine.
+
+## The plan
+1. **The skeleton** (this version): the screen, USB MIDI, the DACs and the microSD card, with a stand-in voice.
+2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes.
+3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them.
+4. **The rest of the voice:** 16 voices, keyboard scaling, velocity, the LFO and the pitch envelope.
+5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb.
+6. **Later:** recording to the card, a step sequencer, and a full patch editor.
+
+## Hardware
+- **The board:** Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4 revision 3 or later, 32 MB flash,
+  32 MB PSRAM, 1024 × 600 touchscreen).
+- **A USB MIDI keyboard** in the board's USB host port. Any class-compliant keyboard works; fader 9
+  on an Arturia KeyLab Essential mk3 (or CC 7 on any keyboard) is the volume.
+- **A microSD card** (optional, FAT-formatted), for patch banks. Put `.syx` files at the top of the
+  card or in a folder called `sienna`.
+- **Sound out:**
+  - the board's own codec and speaker connector (mono); and
+  - an I2S DAC for proper stereo line out, about 4 ms behind the keys. Either:
+    - a **PCM5102A** board: BCK to GPIO 28, LRCK to GPIO 29 and DIN to GPIO 30, plus power and GND; or
+    - an **IQaudio DAC+ (PCM5122)**, wired the same way, with SDA and SCL to the board's I2C header
+      and 5 V, 3.3 V and GND. It's found on I2C at start-up and set up automatically.
+
+## Building
+1. Install **ESP-IDF 6.1** (the VS Code ESP-IDF extension is the easiest way).
+2. Clone this repository and open the folder in VS Code.
+3. Select the ESP32-P4 target, then **Build**, **Flash** (choose your board's COM port) and **Monitor**.
+
+The board support package and LVGL are downloaded on the first build.
+
+## Tests on a PC
+The sound engine is plain C, so it can be tested without the board:
+
+```
+cd test
+cc -O2 -I../main synth_test.c ../main/synth.c -lm -o synth_test
+./synth_test
+```
+
+## Licence
+Apache License 2.0: see `LICENSE`, `NOTICE` and `THIRD-PARTY.md`.
