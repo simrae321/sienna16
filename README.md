@@ -4,16 +4,17 @@ A 16-voice FM synthesiser in the style of the Yamaha DX7, for the **Waveshare
 ESP32-P4-WIFI6-Touch-LCD-7B**. You play it from any class-compliant USB MIDI keyboard, and the board's
 7" touchscreen is its front panel. It's Amber 16's sibling, on the same hardware.
 
-**Work in progress.** The FM engine is in: six operators, all 32 algorithms, feedback and the DX7's
-envelopes. It plays DX7 patch banks (`.syx` files) from the microSD card, chosen on the screen or by
-program change, as well as eight built-in sounds. Velocity, the LFO and keyboard scaling are still to
-come.
+**Work in progress.** The FM engine has all of the DX7's voice: six operators, the 32 algorithms,
+feedback, the envelopes, velocity sensitivity, keyboard level and rate scaling, the LFO (vibrato and
+tremolo; the mod wheel adds vibrato) and the pitch envelope. It plays DX7 patch banks (`.syx` files)
+from the microSD card, chosen on the screen or by program change, as well as eight built-in sounds.
+Effects are still to come.
 
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
 2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes. *Done.*
 3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them. *Done.*
-4. **The rest of the voice:** 16 voices, keyboard scaling, velocity, the LFO and the pitch envelope.
+4. **The rest of the voice:** keyboard scaling, velocity, the LFO and the pitch envelope, and a faster engine. *Done.*
 5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb.
 6. **Later:** recording to the card, a step sequencer, and a full patch editor.
 

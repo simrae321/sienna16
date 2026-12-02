@@ -13,8 +13,7 @@
  * The keyboard's messages go through a queue with one task putting them in and synth_render()
  * taking them out, so neither needs a lock. They take effect at the next block (1.3 ms).
  *
- * Playing: velocity (passed on; the voices use it from step 4); pitch bend (±2 semitones); the
- * sustain pedal (CC 64); the volume (CC 7, or fader 9 on the KeyLab, which sends CC 85); all notes
+ * Playing: velocity; pitch bend (±2 semitones); the mod wheel (CC 1: vibrato); the sustain pedal (CC 64); the volume (CC 7, or fader 9 on the KeyLab, which sends CC 85); all notes
  * off (CC 120 and 123). When all 16 voices are in use, a new note takes the voice that has been
  * releasing longest, or failing that the oldest. Program changes are left to the screen, which
  * chooses the patch.
@@ -35,3 +34,6 @@ void synth_set_master(int v);                           /* 0..127; any task */
 int synth_master(void);
 void synth_render(float *left, float *right, int frames);   /* frames: a multiple of FM_BLOCK */
 int synth_active_voices(void);                          /* sounding now, for the screen */
+/* The limiter's lowest gain since last asked (1: not limiting), for the screen. The mix is held
+ * one block (1.3 ms) for the limiter to look ahead. */
+float synth_limiting(void);

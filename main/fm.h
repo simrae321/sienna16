@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /*
- * One FM voice in the style of the Yamaha DX7 (step 2). Plain C, so it can be tested on a PC.
+ * One FM voice in the style of the Yamaha DX7 (steps 2 and 4). Plain C, so it can be tested on a PC.
  *
  * A voice is six operators (sine oscillators, each with its own envelope), joined by one of the
  * DX7's 32 algorithms. Each operator's output either goes to the output (a carrier) or shifts the
@@ -13,12 +13,22 @@
  * Patches use the DX7's own single-voice layout: 155 bytes, in the order of its "VCED" SysEx data
  * (see FM_* below). Step 3 unpacks the 32-voice banks of .syx files into this.
  *
- * Done here (step 2):
+ * The voice, all of the DX7's:
  *   - frequency: ratio (coarse 0.5..31, fine) or fixed (1 Hz .. 9.772 kHz), and detune;
- *   - the output level, on the DX7's curve (0.75 dB a step from level 20 up; steeper below);
+ *   - the output level, on the DX7's curve (0.75 dB a step from level 20 up; steeper below), with
+ *     key velocity sensitivity and keyboard level scaling (break point, depths, linear or
+ *     exponential curves either side);
  *   - the 4-rate, 4-level envelopes, with keyboard rate scaling;
- *   - the 32 algorithms and feedback 0..7; oscillator key sync; transpose.
- * Left for step 4: velocity sensitivity, keyboard level scaling, the LFO and the pitch envelope.
+ *   - the 32 algorithms and feedback 0..7; oscillator key sync; transpose;
+ *   - the pitch envelope (4 rates, 4 levels; level 50 is no change);
+ *   - the LFO: one for the whole synth, as on the DX7 (triangle, saw down, saw up, square, sine,
+ *     sample and hold; speed, delay, key sync), giving vibrato (pitch modulation depth times each
+ *     voice's sensitivity) and tremolo (amplitude modulation depth times each operator's). The mod
+ *     wheel adds vibrato, as if the depth were turned up.
+ * Fixed-frequency operators keep their frequency: bend, vibrato and the pitch envelope don't move them.
+ *
+ * Inside, the oscillators work in whole numbers (a 1024-point sine table, interpolated): a cycle
+ * of phase is 2^32, and an operator's output is in cycles of phase shift, 2^24 to a cycle.
  *
  * Units, as on the DX7: an operator's amplitude is kept as a level on a log scale (256 steps to a
  * doubling). A modulator at full level shifts its carrier's phase by up to 2 cycles (4 pi radians).
@@ -68,19 +78,29 @@ typedef struct {
     bool rising;
     float rate;                         /* how fast, in level steps a sample */
     int qrate_add;                      /* rate scaling for this note */
-    float out_level;                    /* the operator's output level, on the envelope's scale */
+    float out_level;                    /* the operator's output level (with velocity and level scaling) */
 } fm_env_t;
 
 typedef struct {
     uint32_t phase, inc;                /* a full cycle is 2^32 */
-    float gain;                         /* the amplitude at the end of the last block */
+    float base_inc;                     /* inc before bend, vibrato and the pitch envelope */
+    int32_t gain;                       /* the amplitude at the end of the last block: 2^26 to a cycle */
     fm_env_t env;
 } fm_op_t;
 
 typedef struct {
+    float level, target, rate;          /* octaves; octaves a sample */
+    int stage;                          /* as the operators' envelopes */
+    bool rising;
+} fm_pitch_env_t;
+
+typedef struct {
     const uint8_t *patch;               /* FM_VOICE_SIZE bytes; must stay put while the voice sounds */
     fm_op_t op[FM_OPS];                 /* [0] is operator 1 */
-    float fb1, fb2;                     /* the last two outputs of the operator fed back */
+    int32_t fb1, fb2;                   /* the last two outputs of the operator fed back */
+    fm_pitch_env_t penv;
+    uint32_t lfo_delay;                 /* how far through the LFO's delay (2^32: all the way) */
+    float bend;                         /* pitch bend, as a ratio */
     int note;                           /* the key played, before transpose */
     bool held;                          /* the key, or the pedal, is holding it */
     bool active;
@@ -88,10 +108,20 @@ typedef struct {
 
 void fm_init(float sample_rate);
 
-/* Start a note (vel is for step 4). A voice already sounding carries on from where its envelopes are. */
+/* Start a note, velocity 1..127. A voice already sounding carries on from where its envelopes are. */
 void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel);
 void fm_voice_off(fm_voice_t *v);                       /* the key let go: the envelopes' 4th stage */
 void fm_voice_pitch(fm_voice_t *v, float ratio);        /* pitch bend: ratio-mode operators only */
+
+/* The LFO, shared by all the voices. fm_lfo_patch takes its settings (speed, delay, wave, depths,
+ * key sync) from the patch now chosen; fm_lfo_block moves it on by one block, before the voices
+ * are worked out; fm_lfo_wheel is the mod wheel, 0..127. */
+void fm_lfo_patch(const uint8_t *patch);
+void fm_lfo_block(void);
+void fm_lfo_wheel(int v);
+float fm_lfo_value(void);                               /* 0..1, for the tests */
+float fm_lfo_hz(int speed);                             /* speed 0..99, for the tests */
+
 /* Add FM_BLOCK samples to out. Returns false once the voice has finished (and sets active false). */
 bool fm_voice_render(fm_voice_t *v, float *out);
 
@@ -106,8 +136,12 @@ int fm_alg_fb_src(int alg);                     /* the operator whose output is 
 
 /* The DX7's output level curve, 0..99 to 0..127 (in 0.75 dB steps). */
 int fm_scale_level(int level);
-/* An envelope rate, 0..99, with rate scaling added, to level steps a second (for the tests). */
+/* For the tests: an envelope rate, 0..99, with rate scaling added, to level steps a second; and
+ * the DX7's velocity and keyboard level scaling, in level steps (32 to an output level step). */
 float fm_rate_per_s(int rate, int qrate_add);
+int fm_velocity_offset(int vel, int sensitivity);
+int fm_level_scaling(const uint8_t *op_params, int note);   /* in output level steps (0..127 scale) */
+float fm_penv_octaves(int level);                          /* a pitch envelope level, 0..99 */
 /* A voice's name, as a C string (cap at least FM_NAME_LEN + 1). */
 void fm_patch_name(const uint8_t *patch, char *out, int cap);
 /* The DX7's INIT VOICE: algorithm 1, operator 1 alone at full level. */

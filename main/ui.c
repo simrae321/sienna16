@@ -649,7 +649,7 @@ static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 /* ------------------------------------------------------------ the page */
 static lv_obj_t *s_kb1, *s_kb2, *s_dac1, *s_dac2;
 static lv_obj_t *s_bend, *s_bend_v, *s_mod, *s_mod_v, *s_pedal;
-static lv_obj_t *s_vol, *s_vol_v, *s_spk_v;
+static lv_obj_t *s_vol, *s_vol_v, *s_spk_v, *s_lim;
 enum { ST_VOICES, ST_QUEUE, ST_AUDIO, ST_LATE, ST_N };
 static lv_obj_t *s_stat[ST_N];
 static const int16_t s_stat_x[ST_N] = { 500, 642, 790, 940 };
@@ -733,6 +733,10 @@ static void refresh_slow(lv_timer_t *t)
     lv_label_set_text(s_dac1, audio_out_dac_name());
     snprintf(buf, sizeof(buf), "and the board's speaker  |  %d kHz", 48);
     lv_label_set_text(s_dac2, buf);
+    float lim = synth_limiting();               /* how far the limiter turned the sound down */
+    if (lim < 0.98f) snprintf(buf, sizeof(buf), "Limiting %.0f dB", 20.0 * log10(lim));
+    else buf[0] = 0;
+    if (strcmp(lv_label_get_text(s_lim), buf)) lv_label_set_text(s_lim, buf);
     char sb[ST_N][40];
     snprintf(sb[ST_VOICES], sizeof sb[0], "Voices %d/%d", synth_active_voices(), SYNTH_VOICES);
     snprintf(sb[ST_QUEUE], sizeof sb[0], "Queue %.1f ms", (double)a.latency_ms);
@@ -762,7 +766,7 @@ void ui_start(void)
     lv_obj_t *v = text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 3: patch banks from the card. Velocity and the LFO come next.");
+    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 4: velocity, level scaling, the LFO and the pitch envelope.");
 
     /* what's connected */
     panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);
@@ -813,6 +817,7 @@ void ui_start(void)
     lv_obj_set_width(s_vol_v, 200);
     lv_obj_set_style_text_align(s_vol_v, LV_TEXT_ALIGN_RIGHT, 0);
     show_volume(synth_master());
+    s_lim = text(scr, 560, yb + 44, &lv_font_montserrat_12, C_ACCENT, "");     /* the limiter, when it's working */
     text(scr, 796, yb, &lv_font_montserrat_12, C_DIM, "SPEAKER");
     slider(scr, 796, yb + 20, 200, 0, 100, 60, speaker_cb);
     s_spk_v = text(scr, 796, yb, &lv_font_montserrat_12, C_TEXT, "60 %");
