@@ -25,4 +25,8 @@ typedef struct {
 /* voice: FM_VOICE_SIZE bytes, the voice playing now (edited in place). */
 void editor_open(uint8_t *voice, const editor_hooks_t *hooks);
 bool editor_is_open(void);
-void editor_tick(void);                             /* from the screen's refresh: retries handing over a whole voice */
+void editor_tick(void);
+/* A knob or fader moved (CC, 0..127) while the editor is open: true if this page uses it. The
+ * KeyLab's knobs 1-9 (CC 74, 71, 76, 77, 93, 18, 19, 16, 17) and faders 1-8 (CC 73, 75, 79, 72, 80,
+ * 81, 82, 83): faders 1-4 an envelope's rates and 5-8 its levels; the knobs, the page's own. */
+bool editor_control(int cc, int value);                             /* from the screen's refresh: retries handing over a whole voice */

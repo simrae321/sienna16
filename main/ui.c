@@ -81,6 +81,8 @@ typedef struct {
     uint8_t volume;                             /* CC 7 or fader 9 (CC 85), for the slider */
     unsigned vol_moves;                         /* goes up when it moves */
     int program;                                /* a program change waiting for the screen, -1 none */
+    uint8_t cc[128];                            /* controllers' last values ... */
+    uint32_t cc_moved[4];                       /* ... and which have moved since the screen looked */
     unsigned changes;                           /* goes up with every message */
 } mon_t;
 
@@ -102,6 +104,8 @@ void ui_midi(const midi_msg_t *m)
         else if (m->d1 == 64) s_m.pedal = m->d2;
         else if (m->d1 == 7 || m->d1 == 85) { s_m.volume = m->d2; s_m.vol_moves++; }
         else if (m->d1 == 120 || m->d1 == 123) memset(s_m.vel, 0, sizeof(s_m.vel));
+        s_m.cc[m->d1 & 127] = m->d2;               /* for the editor: knobs and faders */
+        s_m.cc_moved[(m->d1 & 127) >> 5] |= 1u << (m->d1 & 31);
         break;
     case MIDI_BEND:
         s_m.bend = ((m->d2 << 7) | m->d1) - 8192;
@@ -799,7 +803,16 @@ static void refresh(lv_timer_t *t)
     if (s_m.changes == seen) { UNLOCK(); return; }
     m = s_m;
     s_m.program = -1;
+    memset(s_m.cc_moved, 0, sizeof(s_m.cc_moved));
     UNLOCK();
+    /* the knobs and faders, while the editor has them: the page's, or else (a knob) the effects' */
+    if (editor_is_open())
+        for (int c = 0; c < 128; c++) {
+            if (!(m.cc_moved[c >> 5] & (1u << (c & 31)))) continue;
+            if (editor_control(c, m.cc[c])) continue;
+            int id = synth_set_for_cc(c);
+            if (id >= 0) synth_set(id, m.cc[c]);
+        }
     if (m.program >= 0 && !editor_is_open()) choose_voice(m.program);   /* a program change: that voice (not while editing) */
     editor_tick();
     seen = m.changes;
