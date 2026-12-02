@@ -8,12 +8,16 @@
 #include <string.h>
 #include <strings.h>
 #include <dirent.h>
+#include <math.h>
+#include <stdint.h>
 #include "lvgl.h"
 #include "board.h"
 #include "usb_midi.h"
 #include "audio_out.h"
 #include "synth.h"
 #include "sd.h"
+#include "fm.h"
+#include "patches.h"
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -72,6 +76,7 @@ typedef struct {
     uint8_t mod, pedal;
     uint8_t volume;                             /* CC 7 or fader 9 (CC 85), for the slider */
     unsigned vol_moves;                         /* goes up when it moves */
+    int program;                                /* a program change waiting for the screen, -1 none */
     unsigned changes;                           /* goes up with every message */
 } mon_t;
 
@@ -96,6 +101,9 @@ void ui_midi(const midi_msg_t *m)
         break;
     case MIDI_BEND:
         s_m.bend = ((m->d2 << 7) | m->d1) - 8192;
+        break;
+    case MIDI_PROGRAM:
+        s_m.program = m->d1;
         break;
     }
     s_m.changes++;
@@ -278,7 +286,7 @@ static void check_card(lv_event_t *e)
     if (!sd_mount(msg, sizeof(msg))) {
         lv_label_set_text(s_sd1, msg);
         lv_obj_set_style_text_color(s_sd1, lv_color_hex(C_ACCENT), 0);
-        lv_label_set_text(s_sd2, "Put a FAT-formatted card in the slot, then Check");
+        lv_label_set_text(s_sd2, "Put in a FAT card, then Check");
         return;
     }
     int top = count_syx(SD_ROOT), ours = count_syx(SD_DIR);
@@ -286,7 +294,7 @@ static void check_card(lv_event_t *e)
     lv_label_set_text(s_sd1, "Card found");
     lv_obj_set_style_text_color(s_sd1, lv_color_hex(C_OK), 0);
     if (top + ours == 0) snprintf(b, sizeof(b), "No .syx banks on it yet");
-    else snprintf(b, sizeof(b), "%d .syx bank%s (%d at the top, %d in /sienna)", top + ours, top + ours == 1 ? "" : "s", top, ours);
+    else snprintf(b, sizeof(b), "%d .syx bank%s found", top + ours, top + ours == 1 ? "" : "s");
     lv_label_set_text(s_sd2, b);
 }
 
@@ -337,6 +345,105 @@ static void build_splash(void)
     lv_timer_set_repeat_count(t, 1);
 }
 
+/* ------------------------------------------------------------ the patch (step 2) */
+static int s_patch = 0;                         /* the built-in sound chosen */
+static uint8_t s_voice[FM_VOICE_SIZE];
+static bool s_voice_waiting;                    /* chosen, but not yet taken by the synth */
+static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_op_role[FM_OPS], *s_op_freq[FM_OPS], *s_op_lvl[FM_OPS], *s_op_box[FM_OPS];
+
+static void op_freq_text(const uint8_t *v, int op, char *b, size_t cap)
+{
+    const uint8_t *o = v + fm_op_offset(op, 0);
+    if (o[FM_OP_MODE]) {
+        double hz = pow(10.0, (o[FM_OP_FC] & 3) + o[FM_OP_FF] * 0.01);
+        if (hz >= 1000) snprintf(b, cap, "%.2f kHz", hz / 1000);
+        else snprintf(b, cap, "%.*f Hz", hz < 10 ? 2 : hz < 100 ? 1 : 0, hz);
+    } else {
+        double r = (o[FM_OP_FC] ? o[FM_OP_FC] : 0.5) * (1 + o[FM_OP_FF] * 0.01);
+        snprintf(b, cap, "x %.2f", r);
+    }
+    int d = o[FM_OP_DET] - 7;
+    if (d) snprintf(b + strlen(b), cap - strlen(b), "  %+d", d);
+}
+
+static void show_patch(void)
+{
+    char b[48];
+    fm_patch_name(s_voice, b, sizeof(b));
+    lv_label_set_text(s_pname, b[0] ? b : "(no name)");
+    snprintf(b, sizeof(b), "%d / %d", s_patch + 1, patches_count());
+    lv_label_set_text(s_pnum, b);
+    const int alg = s_voice[FM_ALG] & 31;
+    int c = 0;
+    for (int op = 1; op <= FM_OPS; op++) c += fm_alg_carrier(alg, op);
+    snprintf(b, sizeof(b), "Algorithm %d    Feedback %d    %d carrier%s", alg + 1, s_voice[FM_FB] & 7, c, c == 1 ? "" : "s");
+    lv_label_set_text(s_palg, b);
+    for (int op = 1; op <= FM_OPS; op++) {
+        const bool car = fm_alg_carrier(alg, op);
+        const int ol = s_voice[fm_op_offset(op, FM_OP_OL)];
+        if (car) snprintf(b, sizeof(b), "OP%d  carrier", op);
+        else {
+            unsigned targets = 0;                       /* which operators it modulates */
+            for (int t = 1; t <= FM_OPS; t++) if (fm_alg_mods(alg, t) & (1u << (op - 1))) targets |= 1u << t;
+            int n = snprintf(b, sizeof(b), "OP%d  to", op);
+            for (int t = 1; t <= FM_OPS; t++) if (targets & (1u << t)) n += snprintf(b + n, sizeof(b) - n, " %d", t);
+        }
+        if (fm_alg_fb_op(alg) == op && (s_voice[FM_FB] & 7)) snprintf(b + strlen(b), sizeof(b) - strlen(b), fm_alg_fb_src(alg) == op ? "  fb" : "  fb loop");
+        lv_label_set_text(s_op_role[op - 1], b);
+        op_freq_text(s_voice, op, b, sizeof(b));
+        lv_label_set_text(s_op_freq[op - 1], b);
+        snprintf(b, sizeof(b), "%d", ol);
+        lv_label_set_text(s_op_lvl[op - 1], b);
+        lv_obj_set_style_border_color(s_op_box[op - 1], lv_color_hex(car ? C_ACCENT : C_LINE), 0);
+        lv_obj_set_style_text_color(s_op_lvl[op - 1], lv_color_hex(ol ? (car ? C_ACCENT : C_TEXT) : C_DIM), 0);
+    }
+}
+
+static void choose_patch(int i)
+{
+    const int n = patches_count();
+    s_patch = ((i % n) + n) % n;
+    patches_get(s_patch, s_voice);
+    s_voice_waiting = !synth_set_patch(s_voice);
+    show_patch();
+}
+
+static void step_patch(lv_event_t *e) { choose_patch(s_patch + (int)(intptr_t)lv_event_get_user_data(e)); }
+
+static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
+{
+    lv_obj_t *p = box(scr, x, y, w, h, C_PANEL);
+    lv_obj_set_style_radius(p, 10, 0);
+    text(p, 16, 12, &lv_font_montserrat_12, C_DIM, "PATCH");
+    lv_obj_t *bt = button(p, 16, 34, 56, 52, LV_SYMBOL_LEFT, step_patch, (void *)(intptr_t)-1);
+    lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
+    s_pname = text(p, 88, 34, &lv_font_montserrat_28, C_ACCENT, "");
+    lv_obj_set_width(s_pname, 260);
+    lv_label_set_long_mode(s_pname, LV_LABEL_LONG_DOT);
+    s_pnum = text(p, 88, 68, &lv_font_montserrat_16, C_DIM, "");
+    bt = button(p, 356, 34, 56, 52, LV_SYMBOL_RIGHT, step_patch, (void *)(intptr_t)1);
+    lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
+    s_palg = text(p, 440, 48, &lv_font_montserrat_22, C_TEXT, "");
+    /* the operators, 6 on the left as in the DX7's diagrams: what each does, its frequency, its level */
+    const int ow = (w - 32 - 5 * 8) / FM_OPS, oy = 98;
+    for (int k = 0; k < FM_OPS; k++) {
+        int op = FM_OPS - k;
+        lv_obj_t *o = box(p, 16 + k * (ow + 8), oy, ow, h - oy - 12, C_BG);
+        lv_obj_set_style_radius(o, 6, 0);
+        lv_obj_set_style_border_width(o, 2, 0);
+        s_op_box[op - 1] = o;
+        s_op_role[op - 1] = text(o, 10, 5, &lv_font_montserrat_12, C_DIM, "");
+        lv_obj_set_width(s_op_role[op - 1], ow - 20);
+        lv_label_set_long_mode(s_op_role[op - 1], LV_LABEL_LONG_CLIP);
+        s_op_freq[op - 1] = text(o, 10, 22, &lv_font_montserrat_16, C_TEXT, "");
+        lv_obj_set_width(s_op_freq[op - 1], ow - 60);
+        lv_label_set_long_mode(s_op_freq[op - 1], LV_LABEL_LONG_CLIP);
+        s_op_lvl[op - 1] = text(o, 0, 14, &lv_font_montserrat_22, C_TEXT, "");
+        lv_obj_set_width(s_op_lvl[op - 1], ow - 12);
+        lv_obj_set_style_text_align(s_op_lvl[op - 1], LV_TEXT_ALIGN_RIGHT, 0);
+    }
+}
+
 /* ------------------------------------------------------------ the page */
 static lv_obj_t *s_kb1, *s_kb2, *s_dac1, *s_dac2;
 static lv_obj_t *s_bend, *s_bend_v, *s_mod, *s_mod_v, *s_pedal;
@@ -375,11 +482,14 @@ static void refresh(lv_timer_t *t)
     (void)t;
     UI_BEAT();
     static unsigned seen = ~0u;
+    if (s_voice_waiting) s_voice_waiting = !synth_set_patch(s_voice);   /* the synth hadn't taken the last one */
     mon_t m;
     LOCK();
     if (s_m.changes == seen) { UNLOCK(); return; }
     m = s_m;
+    s_m.program = -1;
     UNLOCK();
+    if (m.program >= 0) choose_patch(m.program);    /* a program change: that sound */
     seen = m.changes;
     for (int n = KEY_LO; n <= KEY_HI; n++)
         if (m.vel[n] != s_shown_vel[n]) { s_shown_vel[n] = m.vel[n]; key_colour(n, m.vel[n]); }
@@ -433,6 +543,7 @@ static void refresh_slow(lv_timer_t *t)
 void ui_start(void)
 {
     memset(&s_m, 0, sizeof(s_m));
+    s_m.program = -1;
     memset(s_shown_vel, 0, sizeof(s_shown_vel));
 
     ui_lock(-1);
@@ -449,23 +560,30 @@ void ui_start(void)
     lv_obj_t *v = text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "The skeleton: a stand-in sine voice. The FM engine comes next.");
+    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 2: the FM engine. Velocity, the LFO and patch banks come next.");
 
     /* what's connected */
-    panel(scr, 12, 64, 496, 104, "KEYBOARD", &s_kb1, &s_kb2);
-    panel(scr, 516, 64, 496, 104, "SOUND OUT", &s_dac1, &s_dac2);
-    lv_obj_t *sd = panel(scr, 12, 176, 1000, 104, "MICROSD CARD", &s_sd1, &s_sd2);
-    lv_obj_set_width(s_sd1, 800);
-    lv_obj_set_width(s_sd2, 800);
-    lv_label_set_text(s_sd1, "Not checked yet");
-    lv_label_set_text(s_sd2, "Patch banks (.syx files) will be loaded from here");
-    button(sd, 1000 - 16 - 140, 28, 140, 48, "Check", check_card, NULL);
+    panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);
+    panel(scr, 348, 64, 328, 104, "SOUND OUT", &s_dac1, &s_dac2);
+    lv_obj_t *sd = panel(scr, 684, 64, 328, 104, "MICROSD CARD", &s_sd1, &s_sd2);
+    lv_obj_set_width(s_sd1, 200);
+    lv_obj_set_width(s_sd2, 296);
+    lv_label_set_text(s_sd1, "Not checked");
+    lv_label_set_text(s_sd2, "Patch banks (.syx) load from here");
+    lv_obj_set_height(s_sd2, 22);
+    button(sd, 328 - 16 - 92, 26, 92, 40, "Check", check_card, NULL);
+
+    /* the sound */
+    build_patch_panel(scr, 12, 176, 1000, 162);
+    memset(s_voice, 0, sizeof(s_voice));
+    patches_get(s_patch, s_voice);                  /* main.c gave the synth the same */
+    show_patch();
 
     /* the keys as they're played */
-    build_keyboard(scr, 12, 296, 1000, 110);
+    build_keyboard(scr, 12, 350, 1000, 84);
 
     /* the wheels and pedal */
-    int yb = 430;
+    int yb = 452;
     text(scr, 16, yb, &lv_font_montserrat_12, C_DIM, "PITCH BEND");
     s_bend = bar(scr, 16, yb + 20, 200, 14, -8192, 8191, C_BLUE);
     lv_bar_set_mode(s_bend, LV_BAR_MODE_SYMMETRICAL);
