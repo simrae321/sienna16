@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 S. Rae
  * SPDX-License-Identifier: Apache-2.0
  * PC test of the synth's queue, voices, pedal, bend and volume, playing INIT VOICE (a sine):
- *   cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c -lm -o synth_test && ./synth_test */
+ *   cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c -lm -o synth_test && ./synth_test */
 #include "synth.h"
 #include <stdio.h>
 #include <math.h>

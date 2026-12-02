@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 S. Rae
  * SPDX-License-Identifier: Apache-2.0
  * PC test of the FM voice (step 2), against theory and the DX7's published behaviour:
- *   cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c -lm -o fm_test && ./fm_test
+ *   cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c -lm -o fm_test && ./fm_test
  * It also writes patches.wav: each built-in sound in turn, a chord and a run of notes. */
 #include "fm.h"
 #include "patches.h"

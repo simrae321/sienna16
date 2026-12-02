@@ -120,6 +120,15 @@ void fm_lfo_patch(const uint8_t *patch);
 void fm_lfo_block(void);
 void fm_lfo_wheel(int v);
 float fm_lfo_value(void);                               /* 0..1, for the tests */
+
+/* The macros (step 5), applied to every patch: brightness_steps is added to every modulator's level
+ * (256 to a doubling of its depth); attack_q and release_q to its envelope's rate 1 and rate 4 (four
+ * to a doubling of speed; negative: slower). From the audio task. */
+void fm_macros(float brightness_steps, int attack_q, int release_q);
+/* The click guard: a carrier's level may change by at most full scale in 3 ms, so notes can't start
+ * or stop with a click (modulators are left alone). Off after fm_init, as the DX7 is; the synth
+ * turns it on unless the setting is off. */
+void fm_click_guard(bool on);
 float fm_lfo_hz(int speed);                             /* speed 0..99, for the tests */
 
 /* Add FM_BLOCK samples to out. Returns false once the voice has finished (and sets active false). */

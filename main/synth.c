@@ -5,8 +5,10 @@
 /* The synth: see synth.h. */
 #include "synth.h"
 #include <string.h>
+#include <stdio.h>
 #include <math.h>
 #include "fm.h"
+#include "fx.h"
 
 #define QLEN 256                                        /* a power of two */
 
@@ -35,10 +37,100 @@ static uint32_t s_clock;
 static volatile int s_active;
 static float s_rate = 48000.0f;
 
+/* ------------------------------------------------------------ the settings (step 5) */
+typedef struct { const char *name; uint8_t cc, initial; } set_def_t;
+static const set_def_t s_def[SET_COUNT] = {
+    [SET_BRIGHT]      = { "Brightness",    74, 64 },
+    [SET_ATTACK]      = { "Attack",        71, 64 },
+    [SET_RELEASE]     = { "Release",       76, 64 },
+    [SET_CHORUS]      = { "Chorus",        77,  0 },
+    [SET_CHORUS_RATE] = { "Chorus rate",    0, 52 },   /* 0.5 Hz */
+    [SET_DLY_LEVEL]   = { "Delay level",   93,  0 },
+    [SET_DLY_TIME]    = { "Delay time",    18, 90 },   /* 0.43 s */
+    [SET_DLY_FB]      = { "Delay repeats", 19, 50 },
+    [SET_REV_LEVEL]   = { "Reverb level",  16,  0 },
+    [SET_REV_TIME]    = { "Reverb time",   17, 60 },   /* 1.6 s */
+    [SET_REV_TONE]    = { "Reverb tone",    0, 70 },   /* 4.7 kHz */
+    [SET_CLICK_GUARD] = { "Click guard",    0, 127 },  /* on */
+};
+static volatile uint8_t s_set[SET_COUNT];
+static volatile unsigned s_set_changes;
+static unsigned s_set_applied = ~0u;
+static bool s_fx_started;
+static float s_dsend, s_rsend, s_dsend_now, s_rsend_now;
+
+int synth_default(int id) { return id >= 0 && id < SET_COUNT ? s_def[id].initial : 0; }
+const char *synth_set_name(int id) { return id >= 0 && id < SET_COUNT ? s_def[id].name : ""; }
+int synth_set_cc(int id) { return id >= 0 && id < SET_COUNT ? s_def[id].cc : 0; }
+int synth_get(int id) { return id >= 0 && id < SET_COUNT ? s_set[id] : 0; }
+unsigned synth_settings_changed(void) { return s_set_changes; }
+
+void synth_set(int id, int v)
+{
+    if (id < 0 || id >= SET_COUNT) return;
+    v = v < 0 ? 0 : v > 127 ? 127 : v;
+    if (s_set[id] == v) return;
+    s_set[id] = (uint8_t)v;
+    __atomic_add_fetch(&s_set_changes, 1, __ATOMIC_RELEASE);
+}
+
+static float x01(int id) { return s_set[id] / 127.0f; }
+static float expo(int id, float lo, float hi) { return lo * powf(hi / lo, x01(id)); }
+static float send_taper(int id) { float x = x01(id); return x * x; }
+/* the macros: either side of 64 ("as the patch") */
+static float bright_steps(void) { int v = s_set[SET_BRIGHT] - 64; return v < 0 ? v * 1024.0f / 64.0f : v * 512.0f / 63.0f; }
+static int speed_q(int id) { int v = s_set[id] - 64; return v < 0 ? v * 24 / 64 : v * 12 / 63; }
+
+void synth_set_text(int id, char *b, int cap)
+{
+    switch (id) {
+    case SET_BRIGHT: {
+        float db = bright_steps() / 256.0f * 6.02f;
+        if (s_set[id] == 64) snprintf(b, (size_t)cap, "as the patch");
+        else snprintf(b, (size_t)cap, "%+.0f dB", (double)db);
+        break;
+    }
+    case SET_ATTACK: case SET_RELEASE: {
+        int q = speed_q(id);
+        float f = powf(2.0f, (float)q / 4.0f);
+        if (q == 0) snprintf(b, (size_t)cap, "as the patch");
+        else if (q < 0) snprintf(b, (size_t)cap, "%.1fx slower", (double)(1.0f / f));
+        else snprintf(b, (size_t)cap, "%.1fx faster", (double)f);
+        break;
+    }
+    case SET_CHORUS_RATE: snprintf(b, (size_t)cap, "%.2f Hz", (double)expo(id, 0.1f, 5.0f)); break;
+    case SET_DLY_TIME: snprintf(b, (size_t)cap, "%.0f ms", (double)(expo(id, 0.02f, FX_DELAY_MAX_S) * 1000.0f)); break;
+    case SET_DLY_FB: snprintf(b, (size_t)cap, "%.0f %%", (double)(90.0f * x01(id))); break;
+    case SET_REV_TIME: snprintf(b, (size_t)cap, "%.1f s", (double)expo(id, 0.3f, 10.0f)); break;
+    case SET_REV_TONE: snprintf(b, (size_t)cap, "%.1f kHz", (double)(expo(id, 1200.0f, 12000.0f) / 1000.0f)); break;
+    case SET_CLICK_GUARD: snprintf(b, (size_t)cap, "%s", s_set[id] ? "on" : "off"); break;
+    default:
+        if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
+        else snprintf(b, (size_t)cap, "%.0f %%", (double)(100.0f * x01(id)));
+        break;
+    }
+}
+
+/* in the audio task: the settings into the voices and the effects */
+static void apply_settings(void)
+{
+    unsigned c = __atomic_load_n(&s_set_changes, __ATOMIC_ACQUIRE);
+    if (c == s_set_applied) return;
+    s_set_applied = c;
+    fm_macros(bright_steps(), speed_q(SET_ATTACK), speed_q(SET_RELEASE));
+    fm_click_guard(s_set[SET_CLICK_GUARD] != 0);
+    s_dsend = send_taper(SET_DLY_LEVEL);
+    s_rsend = send_taper(SET_REV_LEVEL);
+    fx_params_t p = { x01(SET_CHORUS), expo(SET_CHORUS_RATE, 0.1f, 5.0f), expo(SET_DLY_TIME, 0.02f, FX_DELAY_MAX_S),
+                      0.9f * x01(SET_DLY_FB), s_dsend, expo(SET_REV_TIME, 0.3f, 10.0f),
+                      expo(SET_REV_TONE, 1200.0f, 12000.0f), s_rsend };
+    fx_set(0, &p);
+}
+
 /* the limiter (see limit() below) */
 #define LIM_CEILING 0.89f                               /* -1 dB */
 #define LIM_MAX_BLOCK 256
-static float s_lim_buf[LIM_MAX_BLOCK];                  /* the block heard next: one block behind */
+static float s_lim_buf[2][LIM_MAX_BLOCK];               /* the block heard next: one block behind */
 static float s_lim_need = 1.0f;                         /* the most gain that block can have */
 static float s_lim_gain = 1.0f;                         /* the gain at the end of the last block heard */
 static float s_lim_least = 1.0f;                        /* the lowest gain since the screen last asked */
@@ -64,6 +156,13 @@ void synth_init(float fs)
     s_gain = s_gain_to = master_gain(s_master);
     s_clock = 0;
     s_active = 0;
+    if (!s_fx_started) { fx_init(fs); s_fx_started = true; }   /* once: its lines stay allocated */
+    for (int i = 0; i < SET_COUNT; i++) s_set[i] = s_def[i].initial;
+    s_set_changes++;
+    s_set_applied = ~0u;
+    apply_settings();
+    s_dsend_now = s_dsend;
+    s_rsend_now = s_rsend;
     memset(s_lim_buf, 0, sizeof(s_lim_buf));
     s_lim_need = s_lim_gain = s_lim_least = 1.0f;
 }
@@ -148,6 +247,14 @@ static void all_off(void)
         if (s_v[i].fm.active && s_v[i].fm.held) release(&s_v[i]);
 }
 
+static bool knob(int cc, int v)
+{
+    if (!cc) return false;
+    for (int i = 0; i < SET_COUNT; i++)
+        if (s_def[i].cc == cc) { synth_set(i, v); apply_settings(); return true; }   /* at once: for a note right after */
+    return false;
+}
+
 static void handle(const midi_msg_t *m)
 {
     switch (MIDI_TYPE(m)) {
@@ -164,6 +271,7 @@ static void handle(const midi_msg_t *m)
                 for (int i = 0; i < SYNTH_VOICES; i++)
                     if (s_v[i].sus) release(&s_v[i]);
         } else if (m->d1 == 1) fm_lfo_wheel(m->d2);     /* the mod wheel: vibrato */
+        else if (knob(m->d1, m->d2)) break;             /* knobs 1-9: the macros and effects */
         else if (m->d1 == 7 || m->d1 == 85) synth_set_master(m->d2);
         else if (m->d1 == 120 || m->d1 == 123) all_off();
         break;
@@ -184,20 +292,27 @@ static void handle(const midi_msg_t *m)
  * waveform is never bent, then it comes back up over about 150 ms. Anything below the ceiling
  * passes untouched. */
 
-static void limit(float *x, int n)
+static void limit(float *x, float *y, int n)
 {
-    float pk = 0.0f;                                    /* the block just made: how loud? */
-    for (int i = 0; i < n; i++) { float a = fabsf(x[i]); if (a > pk) pk = a; }
+    float pk = 0.0f;                                    /* the block just made: how loud, either side? */
+    for (int i = 0; i < n; i++) {
+        float a = fabsf(x[i]), b = fabsf(y[i]);
+        if (a > pk) pk = a;
+        if (b > pk) pk = b;
+    }
     const float need_next = pk > LIM_CEILING ? LIM_CEILING / pk : 1.0f;
     /* the block to be heard now is the one made last time */
     float end = s_lim_gain + (1.0f - s_lim_gain) * (1.0f - expf(-(float)n / (0.15f * s_rate)));
     if (end > s_lim_need) end = s_lim_need;             /* never more than this block allows ... */
     if (end > need_next) end = need_next;               /* ... and already down for the next one */
     const float g0 = s_lim_gain, dg = (end - g0) / (float)n;
-    for (int i = 0; i < n; i++) {
-        float y = s_lim_buf[i] * (g0 + dg * (float)(i + 1));
-        s_lim_buf[i] = x[i];
-        x[i] = y;
+    for (int i = 0; i < n; i++) {                       /* both sides by the same gain: the image stays put */
+        const float g = g0 + dg * (float)(i + 1);
+        const float l = s_lim_buf[0][i] * g, r = s_lim_buf[1][i] * g;
+        s_lim_buf[0][i] = x[i];
+        s_lim_buf[1][i] = y[i];
+        x[i] = l;
+        y[i] = r;
     }
     s_lim_gain = end;
     s_lim_need = need_next;
@@ -214,25 +329,34 @@ float synth_limiting(void)
 void synth_render(float *L, float *R, int n)
 {
     if (__atomic_load_n(&s_req_ready, __ATOMIC_ACQUIRE)) take_patch();
+    apply_settings();                                   /* before the notes: they start with the settings as they are now */
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
         if (s_q[s_qr & (QLEN - 1)].cable == 0) handle(&s_q[s_qr & (QLEN - 1)]);   /* not the KeyLab's DAW port */
         __atomic_store_n(&s_qr, s_qr + 1, __ATOMIC_RELEASE);
     }
     s_gain_to = master_gain(s_master);
-    memset(L, 0, sizeof(float) * (size_t)n);
     int active = 0;
+    static float mono[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];   /* (static: the audio task's stack is small) */
     for (int k = 0; k + FM_BLOCK <= n; k += FM_BLOCK) {
+        memset(mono, 0, sizeof(mono));
         fm_lfo_block();
         for (int i = 0; i < SYNTH_VOICES; i++)
-            if (s_v[i].fm.active) fm_voice_render(&s_v[i].fm, L + k);
+            if (s_v[i].fm.active) fm_voice_render(&s_v[i].fm, mono);
+        /* the volume, then what goes to the delay and the reverb (their sends glide across the block) */
+        const float d0 = s_dsend_now, dd = (s_dsend - d0) / FM_BLOCK, r0 = s_rsend_now, dr = (s_rsend - r0) / FM_BLOCK;
+        s_dsend_now = s_dsend;
+        s_rsend_now = s_rsend;
+        for (int i = 0; i < FM_BLOCK; i++) {
+            s_gain += (s_gain_to - s_gain) * 0.002f;    /* about 10 ms */
+            mono[i] *= s_gain;
+            ds[i] = mono[i] * (d0 + dd * (float)i);
+            rs[i] = mono[i] * (r0 + dr * (float)i);
+        }
+        const fx_in_t in = { mono, NULL, NULL, ds, rs };
+        fx_process(&in, 1, L + k, R + k, FM_BLOCK);     /* chorus, delay, reverb: stereo out */
     }
     for (int i = 0; i < SYNTH_VOICES; i++) active += s_v[i].fm.active;
-    for (int i = 0; i < n; i++) {
-        s_gain += (s_gain_to - s_gain) * 0.002f;        /* about 10 ms */
-        L[i] *= s_gain;
-    }
-    limit(L, n > LIM_MAX_BLOCK ? LIM_MAX_BLOCK : n);
-    memcpy(R, L, sizeof(float) * (size_t)n);
+    limit(L, R, n > LIM_MAX_BLOCK ? LIM_MAX_BLOCK : n);
     s_active = active;
     s_clock += (uint32_t)n;
 }

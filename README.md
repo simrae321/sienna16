@@ -8,14 +8,16 @@ ESP32-P4-WIFI6-Touch-LCD-7B**. You play it from any class-compliant USB MIDI key
 feedback, the envelopes, velocity sensitivity, keyboard level and rate scaling, the LFO (vibrato and
 tremolo; the mod wheel adds vibrato) and the pitch envelope. It plays DX7 patch banks (`.syx` files)
 from the microSD card, chosen on the screen or by program change, as well as eight built-in sounds.
-Effects are still to come.
+After the voices come a chorus, a ping-pong delay and a plate reverb, and three macros (Brightness,
+Attack, Release) that work on any patch; the KeyLab's knobs 1-9 set them. A look-ahead limiter keeps
+16 loud notes clean.
 
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
 2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes. *Done.*
 3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them. *Done.*
 4. **The rest of the voice:** keyboard scaling, velocity, the LFO and the pitch envelope, and a faster engine. *Done.*
-5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb.
+5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb. *Done.*
 6. **Later:** recording to the card, a step sequencer, and a full patch editor.
 
 ## Hardware
@@ -51,10 +53,12 @@ algorithms, feedback) and writes `patches.wav`, a demo of the built-in sounds.
 
 ```
 cd test
-cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c -lm -o fm_test
+cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c -lm -o fm_test
 ./fm_test
-cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c -lm -o synth_test
+cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c -lm -o synth_test
 ./synth_test
+cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c -lm -o fx_test
+./fx_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c -lm -o syx_test
 ./syx_test
 ```

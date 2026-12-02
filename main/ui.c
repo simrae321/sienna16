@@ -646,6 +646,171 @@ static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
     }
 }
 
+/* ------------------------------------------------------------ the effects page (step 5)
+ * The macros and effects, the same for every patch: sliders in three columns. The KeyLab's knobs
+ * 1-9 move them too (the synth takes the knobs; this page follows). They're kept in NVS a few
+ * seconds after the last change, and come back at start-up. */
+static lv_obj_t *s_fxpage, *s_fx_sl[SET_COUNT], *s_fx_val[SET_COUNT], *s_guard_sw;
+static unsigned s_fx_seen, s_fx_saved;
+static lv_timer_t *s_fx_timer;
+
+#ifdef ESP_PLATFORM
+static void fx_save(lv_timer_t *t)
+{
+    (void)t;
+    s_fx_timer = NULL;
+    uint8_t v[SET_COUNT];
+    for (int i = 0; i < SET_COUNT; i++) v[i] = (uint8_t)synth_get(i);
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "fx", v, sizeof(v));
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void fx_load(void)
+{
+    uint8_t v[SET_COUNT];
+    size_t n = sizeof(v);
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_blob(h, "fx", v, &n) == ESP_OK)
+        for (int i = 0; i < (int)n && i < SET_COUNT; i++) synth_set(i, v[i]);   /* (an older, shorter list: the rest as they are) */
+    nvs_close(h);
+}
+#else
+static void fx_save(lv_timer_t *t) { (void)t; s_fx_timer = NULL; }
+static void fx_load(void) {}
+#endif
+
+static void fx_show(int id)
+{
+    if (!s_fxpage) return;
+    if (id == SET_CLICK_GUARD) {                    /* a switch, not a slider */
+        bool on = synth_get(id) != 0;
+        if (s_guard_sw && on != lv_obj_has_state(s_guard_sw, LV_STATE_CHECKED)) {
+            if (on) lv_obj_add_state(s_guard_sw, LV_STATE_CHECKED);
+            else lv_obj_remove_state(s_guard_sw, LV_STATE_CHECKED);
+        }
+        return;
+    }
+    char b[32];
+    synth_set_text(id, b, sizeof(b));
+    lv_label_set_text(s_fx_val[id], b);
+    if (!lv_obj_has_state(s_fx_sl[id], LV_STATE_PRESSED) && lv_slider_get_value(s_fx_sl[id]) != synth_get(id))
+        lv_slider_set_value(s_fx_sl[id], synth_get(id), LV_ANIM_OFF);
+}
+
+/* from refresh(): the knobs may have moved something; keep it a few seconds after the last change */
+static void fx_follow(void)
+{
+    unsigned c = synth_settings_changed();
+    if (c == s_fx_seen) return;
+    s_fx_seen = c;
+    for (int i = 0; i < SET_COUNT; i++) fx_show(i);
+    if (c == s_fx_saved) return;
+    s_fx_saved = c;
+    if (s_fx_timer) lv_timer_reset(s_fx_timer);
+    else {
+        s_fx_timer = lv_timer_create(fx_save, 3000, NULL);
+        lv_timer_set_repeat_count(s_fx_timer, 1);
+    }
+}
+
+static void fx_slider_cb(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    synth_set(id, lv_slider_get_value(lv_event_get_target_obj(e)));
+    fx_show(id);
+}
+
+static void fx_guard_cb(lv_event_t *e)
+{
+    synth_set(SET_CLICK_GUARD, lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED) ? 127 : 0);
+}
+
+static void fx_reset_macros(lv_event_t *e)
+{
+    (void)e;
+    for (int i = SET_BRIGHT; i <= SET_RELEASE; i++) synth_set(i, 64);
+}
+
+static void fx_close(lv_event_t *e)
+{
+    (void)e;
+    if (!s_fxpage) return;
+    lv_obj_delete(s_fxpage);
+    s_fxpage = NULL;
+    s_guard_sw = NULL;
+}
+
+static void fx_control(lv_obj_t *p, int id, const char *label, int x, int y)
+{
+    char b[48];
+    int k = 0;
+    static const int knob_order[9] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_CHORUS, SET_DLY_LEVEL, SET_DLY_TIME, SET_DLY_FB, SET_REV_LEVEL, SET_REV_TIME };
+    for (int i = 0; i < 9; i++) if (knob_order[i] == id) k = i + 1;
+    if (k) snprintf(b, sizeof(b), "%s   #%d", label, k);
+    else snprintf(b, sizeof(b), "%s", label);
+    text(p, x, y, &lv_font_montserrat_16, C_TEXT, b);
+    s_fx_val[id] = text(p, x, y, &lv_font_montserrat_16, C_ACCENT, "");
+    lv_obj_set_width(s_fx_val[id], 300);
+    lv_obj_set_style_text_align(s_fx_val[id], LV_TEXT_ALIGN_RIGHT, 0);
+    s_fx_sl[id] = slider(p, x + 6, y + 32, 288, 0, 127, synth_get(id), fx_slider_cb);
+    lv_obj_remove_event_cb(s_fx_sl[id], fx_slider_cb);         /* (slider() adds it without the id) */
+    lv_obj_add_event_cb(s_fx_sl[id], fx_slider_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)id);
+    fx_show(id);
+}
+
+static void fx_heading(lv_obj_t *p, int x, int y, const char *t)
+{
+    text(p, x, y, &lv_font_montserrat_12, C_DIM, t);
+    box(p, x, y + 18, 300, 1, C_LINE);
+}
+
+static void fx_open(lv_event_t *e)
+{
+    (void)e;
+    if (s_fxpage) return;
+    s_fxpage = box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    lv_obj_add_flag(s_fxpage, LV_OBJ_FLAG_CLICKABLE);       /* nothing underneath is touched */
+    lv_obj_t *t = text(s_fxpage, 16, 16, &lv_font_montserrat_28, C_ACCENT, "EFFECTS & MACROS");
+    lv_obj_set_style_text_letter_space(t, 2, 0);
+    text(s_fxpage, 380, 24, &lv_font_montserrat_16, C_DIM, "The same for every patch");
+    button(s_fxpage, 1024 - 12 - 120, 10, 120, 44, "Done", fx_close, NULL);
+    const int c1 = 24, c2 = 362, c3 = 700, y0 = 76, row = 74;
+    fx_heading(s_fxpage, c1, y0, "MACROS: CENTRE IS AS THE PATCH");
+    fx_control(s_fxpage, SET_BRIGHT, "Brightness", c1, y0 + 30);
+    fx_control(s_fxpage, SET_ATTACK, "Attack", c1, y0 + 30 + row);
+    fx_control(s_fxpage, SET_RELEASE, "Release", c1, y0 + 30 + 2 * row);
+    button(s_fxpage, c1, y0 + 30 + 3 * row, 300, 44, "Back to the patch", fx_reset_macros, NULL);
+    fx_heading(s_fxpage, c1, y0 + 30 + 4 * row, "CLICK GUARD");
+    lv_obj_t *cg = text(s_fxpage, c1, y0 + 30 + 4 * row + 30, &lv_font_montserrat_16, C_DIM,
+                        "Notes start and stop over\nat least 3 ms, without a click");
+    lv_obj_set_style_text_line_space(cg, 4, 0);
+    s_guard_sw = lv_switch_create(s_fxpage);
+    lv_obj_set_pos(s_guard_sw, c1 + 300 - 64, y0 + 30 + 4 * row + 34);
+    lv_obj_set_size(s_guard_sw, 64, 34);
+    lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_ext_click_area(s_guard_sw, 12);
+    if (synth_get(SET_CLICK_GUARD)) lv_obj_add_state(s_guard_sw, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(s_guard_sw, fx_guard_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    fx_heading(s_fxpage, c2, y0, "CHORUS");
+    fx_control(s_fxpage, SET_CHORUS, "Amount", c2, y0 + 30);
+    fx_control(s_fxpage, SET_CHORUS_RATE, "Rate", c2, y0 + 30 + row);
+    fx_heading(s_fxpage, c2, y0 + 30 + 2 * row + 8, "DELAY");
+    fx_control(s_fxpage, SET_DLY_LEVEL, "Level", c2, y0 + 30 + 2 * row + 38);
+    fx_control(s_fxpage, SET_DLY_TIME, "Time", c2, y0 + 30 + 3 * row + 38);
+    fx_control(s_fxpage, SET_DLY_FB, "Repeats", c2, y0 + 30 + 4 * row + 38);
+    fx_heading(s_fxpage, c3, y0, "REVERB");
+    fx_control(s_fxpage, SET_REV_LEVEL, "Level", c3, y0 + 30);
+    fx_control(s_fxpage, SET_REV_TIME, "Time", c3, y0 + 30 + row);
+    fx_control(s_fxpage, SET_REV_TONE, "Tone", c3, y0 + 30 + 2 * row);
+    lv_obj_t *n = text(s_fxpage, c3, y0 + 30 + 3 * row + 4, &lv_font_montserrat_16, C_DIM,
+                       "#1 to #9: the KeyLab's knobs.\nThe delay and reverb are sends:\nturned down, their tails ring on.");
+    lv_obj_set_style_text_line_space(n, 6, 0);
+}
+
 /* ------------------------------------------------------------ the page */
 static lv_obj_t *s_kb1, *s_kb2, *s_dac1, *s_dac2;
 static lv_obj_t *s_bend, *s_bend_v, *s_mod, *s_mod_v, *s_pedal;
@@ -685,6 +850,7 @@ static void refresh(lv_timer_t *t)
     UI_BEAT();
     static unsigned seen = ~0u;
     if (s_voice_waiting) s_voice_waiting = !synth_set_patch(s_voice);   /* the synth hadn't taken the last one */
+    fx_follow();                                    /* the knobs, and keeping the effects */
     mon_t m;
     LOCK();
     if (s_m.changes == seen) { UNLOCK(); return; }
@@ -752,6 +918,8 @@ void ui_start(void)
     s_m.program = -1;
     memset(s_shown_vel, 0, sizeof(s_shown_vel));
 
+    fx_load();                                      /* the effects and macros as they were left */
+    s_fx_seen = s_fx_saved = synth_settings_changed();
     ui_lock(-1);
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
@@ -766,7 +934,8 @@ void ui_start(void)
     lv_obj_t *v = text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 4: velocity, level scaling, the LFO and the pitch envelope.");
+    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 5: effects and macros.");
+    button(scr, 1024 - 16 - 110 - 140, 10, 140, 44, "Effects", fx_open, NULL);
 
     /* what's connected */
     panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);
