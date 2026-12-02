@@ -204,6 +204,52 @@ int main(void)
         CHECK(fabs(ta[1] / ta[0] / 8 - 1) < 0.25 && fabs(tr[1] / tr[0] * 8 - 1) < 0.25);
     }
 
+    /* ---- the click guard: on (as it starts), INIT VOICE takes at least 3 ms to reach full and to
+     * stop; off, it's as the DX7: under a millisecond to start */
+    for (int on = 1; on >= 0; on--) {
+        fm_init_voice(P);
+        fresh(P);
+        CHECK(synth_get(SET_CLICK_GUARD) == 127);
+        synth_set(SET_CLICK_GUARD, on ? 127 : 0);
+        run(0.01);
+        int a = wn;
+        msg(0x90, 93, 100);
+        run(0.1);
+        /* A6 (1760 Hz): the envelope from the peak of each 32 samples (a cycle is 27) */
+        float full = 0;
+        for (int i = a; i < wn; i++) if (fabsf(WL[i]) > full) full = fabsf(WL[i]);
+        int s0 = a; while (s0 < wn && fabsf(WL[s0]) < full * 0.001f) s0++;
+        int s1 = s0; while (s1 < wn - 32) { float pk = 0; for (int i = s1; i < s1 + 32; i++) if (fabsf(WL[i]) > pk) pk = fabsf(WL[i]); if (pk > full * 0.95f) break; s1 += 4; }
+        int off = wn;
+        msg(0x80, 93, 0);
+        run(0.1);
+        int e0 = off; while (e0 < wn - 32) { float pk = 0; for (int i = e0; i < e0 + 32; i++) if (fabsf(WL[i]) > pk) pk = fabsf(WL[i]); if (pk < full * 0.95f) break; e0 += 4; }
+        int e1 = e0; while (e1 < wn - 32) { float pk = 0; for (int i = e1; i < e1 + 32; i++) if (fabsf(WL[i]) > pk) pk = fabsf(WL[i]); if (pk < full * 0.5f) break; e1 += 4; }
+        double up = (s1 + 32 - s0) * 1000.0 / FS, down = (e1 - e0) * 1000.0 / FS;
+        printf("click guard %s: INIT VOICE up to full in %.1f ms; on release, down by half in %.1f ms\n", on ? "on " : "off", up, down);
+        if (on) CHECK(up >= 2.9 && down >= 1.2);
+        else CHECK(up < 2.0 && down < 0.8);
+    }
+    /* the guard leaves slow envelopes alone: a slow attack takes as long with it as without */
+    {
+        double t[2];
+        for (int on = 0; on < 2; on++) {
+            fm_init_voice(P);
+            P[fm_op_offset(1, FM_OP_R1)] = 60;
+            fresh(P);
+            synth_set(SET_CLICK_GUARD, on ? 127 : 0);
+            msg(0x90, 69, 100);
+            run(0.5);
+            int i = 0;
+            while (i < wn && rms(WL, i, 480) < 0.0625 * 0.707 * 0.5) i += 48;
+            t[on] = (double)i / FS;
+            msg(0x80, 69, 0);
+            run(0.2);
+        }
+        printf("a slower attack: %.3f s without the guard, %.3f s with it\n", t[0], t[1]);
+        CHECK(fabs(t[0] - t[1]) < 0.002);
+    }
+
     /* ---- everything up and 16 loud notes: never over the limiter's ceiling, and finite */
     {
         fm_init_voice(P);

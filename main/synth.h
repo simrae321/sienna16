@@ -44,6 +44,7 @@ enum {
     SET_CHORUS, SET_CHORUS_RATE,
     SET_DLY_LEVEL, SET_DLY_TIME, SET_DLY_FB,
     SET_REV_LEVEL, SET_REV_TIME, SET_REV_TONE,
+    SET_CLICK_GUARD,                                /* 0: off; otherwise on */
     SET_COUNT
 };
 void synth_set(int id, int v);

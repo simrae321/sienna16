@@ -15,6 +15,7 @@
 #include "fm.h"
 #include <math.h>
 #include <string.h>
+#include <stdint.h>
 
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
@@ -159,6 +160,14 @@ static int qrate(int rate, int add)
 /* the macros (step 5): on every patch, without changing it */
 static float s_bright_u;                        /* added to every modulator's level */
 static int s_attack_q, s_release_q;             /* added to the attack (rate 1) and release (rate 4) */
+
+/* The click guard (step 5): a carrier's gain may change by at most full scale in 3 ms, so a note
+ * can't start or stop with a step. INT32_MAX: off. */
+static int32_t s_guard = INT32_MAX;
+void fm_click_guard(bool on)
+{
+    s_guard = on ? (int32_t)(2.0f * GAIN_ONE * (float)FM_BLOCK / (0.003f * s_fs)) : INT32_MAX;
+}
 
 void fm_macros(float brightness_steps, int attack_q, int release_q)
 {
@@ -466,7 +475,12 @@ bool fm_voice_render(fm_voice_t *v, float *out)
         float level = o->env.level;
         if (!(a->carriers & (1u << k)) && level > LVL_MIN) level += s_bright_u;   /* the Brightness macro */
         if (amod > 0.0f) level -= amod * s_ams[p[FM_OP_AMS] & 3];
-        g1[k] = o->gain = level_gain(level);
+        int32_t g = level_gain(level);
+        if (a->carriers & (1u << k)) {          /* the click guard: no faster than full scale in 3 ms */
+            if (g > g0[k] && g - g0[k] > s_guard) g = g0[k] + s_guard;
+            else if (g < g0[k] && g0[k] - g > s_guard) g = g0[k] - s_guard;
+        }
+        g1[k] = o->gain = g;
         if (!p[FM_OP_MODE]) o->inc = to_inc(o->base_inc * ratio);
         if ((a->carriers & (1u << k)) && (o->env.stage < 4 || g1[k] > 0)) sounding = true;
     }

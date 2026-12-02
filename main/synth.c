@@ -51,6 +51,7 @@ static const set_def_t s_def[SET_COUNT] = {
     [SET_REV_LEVEL]   = { "Reverb level",  16,  0 },
     [SET_REV_TIME]    = { "Reverb time",   17, 60 },   /* 1.6 s */
     [SET_REV_TONE]    = { "Reverb tone",    0, 70 },   /* 4.7 kHz */
+    [SET_CLICK_GUARD] = { "Click guard",    0, 127 },  /* on */
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
@@ -102,6 +103,7 @@ void synth_set_text(int id, char *b, int cap)
     case SET_DLY_FB: snprintf(b, (size_t)cap, "%.0f %%", (double)(90.0f * x01(id))); break;
     case SET_REV_TIME: snprintf(b, (size_t)cap, "%.1f s", (double)expo(id, 0.3f, 10.0f)); break;
     case SET_REV_TONE: snprintf(b, (size_t)cap, "%.1f kHz", (double)(expo(id, 1200.0f, 12000.0f) / 1000.0f)); break;
+    case SET_CLICK_GUARD: snprintf(b, (size_t)cap, "%s", s_set[id] ? "on" : "off"); break;
     default:
         if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
         else snprintf(b, (size_t)cap, "%.0f %%", (double)(100.0f * x01(id)));
@@ -116,6 +118,7 @@ static void apply_settings(void)
     if (c == s_set_applied) return;
     s_set_applied = c;
     fm_macros(bright_steps(), speed_q(SET_ATTACK), speed_q(SET_RELEASE));
+    fm_click_guard(s_set[SET_CLICK_GUARD] != 0);
     s_dsend = send_taper(SET_DLY_LEVEL);
     s_rsend = send_taper(SET_REV_LEVEL);
     fx_params_t p = { x01(SET_CHORUS), expo(SET_CHORUS_RATE, 0.1f, 5.0f), expo(SET_DLY_TIME, 0.02f, FX_DELAY_MAX_S),

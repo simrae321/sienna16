@@ -650,7 +650,7 @@ static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
  * The macros and effects, the same for every patch: sliders in three columns. The KeyLab's knobs
  * 1-9 move them too (the synth takes the knobs; this page follows). They're kept in NVS a few
  * seconds after the last change, and come back at start-up. */
-static lv_obj_t *s_fxpage, *s_fx_sl[SET_COUNT], *s_fx_val[SET_COUNT];
+static lv_obj_t *s_fxpage, *s_fx_sl[SET_COUNT], *s_fx_val[SET_COUNT], *s_guard_sw;
 static unsigned s_fx_seen, s_fx_saved;
 static lv_timer_t *s_fx_timer;
 
@@ -685,6 +685,14 @@ static void fx_load(void) {}
 static void fx_show(int id)
 {
     if (!s_fxpage) return;
+    if (id == SET_CLICK_GUARD) {                    /* a switch, not a slider */
+        bool on = synth_get(id) != 0;
+        if (s_guard_sw && on != lv_obj_has_state(s_guard_sw, LV_STATE_CHECKED)) {
+            if (on) lv_obj_add_state(s_guard_sw, LV_STATE_CHECKED);
+            else lv_obj_remove_state(s_guard_sw, LV_STATE_CHECKED);
+        }
+        return;
+    }
     char b[32];
     synth_set_text(id, b, sizeof(b));
     lv_label_set_text(s_fx_val[id], b);
@@ -715,6 +723,11 @@ static void fx_slider_cb(lv_event_t *e)
     fx_show(id);
 }
 
+static void fx_guard_cb(lv_event_t *e)
+{
+    synth_set(SET_CLICK_GUARD, lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED) ? 127 : 0);
+}
+
 static void fx_reset_macros(lv_event_t *e)
 {
     (void)e;
@@ -727,6 +740,7 @@ static void fx_close(lv_event_t *e)
     if (!s_fxpage) return;
     lv_obj_delete(s_fxpage);
     s_fxpage = NULL;
+    s_guard_sw = NULL;
 }
 
 static void fx_control(lv_obj_t *p, int id, const char *label, int x, int y)
@@ -769,6 +783,18 @@ static void fx_open(lv_event_t *e)
     fx_control(s_fxpage, SET_ATTACK, "Attack", c1, y0 + 30 + row);
     fx_control(s_fxpage, SET_RELEASE, "Release", c1, y0 + 30 + 2 * row);
     button(s_fxpage, c1, y0 + 30 + 3 * row, 300, 44, "Back to the patch", fx_reset_macros, NULL);
+    fx_heading(s_fxpage, c1, y0 + 30 + 4 * row, "CLICK GUARD");
+    lv_obj_t *cg = text(s_fxpage, c1, y0 + 30 + 4 * row + 30, &lv_font_montserrat_16, C_DIM,
+                        "Notes start and stop over\nat least 3 ms, without a click");
+    lv_obj_set_style_text_line_space(cg, 4, 0);
+    s_guard_sw = lv_switch_create(s_fxpage);
+    lv_obj_set_pos(s_guard_sw, c1 + 300 - 64, y0 + 30 + 4 * row + 34);
+    lv_obj_set_size(s_guard_sw, 64, 34);
+    lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_ext_click_area(s_guard_sw, 12);
+    if (synth_get(SET_CLICK_GUARD)) lv_obj_add_state(s_guard_sw, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(s_guard_sw, fx_guard_cb, LV_EVENT_VALUE_CHANGED, NULL);
     fx_heading(s_fxpage, c2, y0, "CHORUS");
     fx_control(s_fxpage, SET_CHORUS, "Amount", c2, y0 + 30);
     fx_control(s_fxpage, SET_CHORUS_RATE, "Rate", c2, y0 + 30 + row);
