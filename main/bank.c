@@ -244,3 +244,49 @@ bool bank_load(int i, bank_t *b)
     else if (b->info.kind == SYX_VOICE) snprintf(b->problem, sizeof(b->problem), "A single voice");
     return true;
 }
+
+/* ------------------------------------------------------------ the user bank (step 6) */
+bool bank_read_path(const char *path, bank_t *b)
+{
+    memset(b, 0, sizeof(*b));
+    char msg[48];
+    if (!s_buf && !(s_buf = BIG_ALLOC(FILE_MAX))) { snprintf(b->problem, sizeof(b->problem), "Out of memory"); return false; }
+    long n = mount(msg, sizeof(msg)) ? read_file(path) : -1;
+    if (n < 0) { snprintf(b->problem, sizeof(b->problem), "Not there yet"); return false; }
+    b->info = syx_parse(s_buf, (size_t)n, b->voice, SYX_BANK_VOICES);
+    b->voices = b->info.voices;
+    if (b->info.kind != SYX_BANK) { snprintf(b->problem, sizeof(b->problem), "Not a DX7 bank"); return false; }
+    return true;
+}
+
+bool bank_save_voice(const char *path, int slot, const uint8_t *voice, char *msg, int cap)
+{
+    if (slot < 0 || slot >= SYX_BANK_VOICES) { snprintf(msg, (size_t)cap, "No such slot"); return false; }
+    static bank_t b;                            /* (static: 5 KB) */
+    if (!bank_read_path(path, &b) || b.voices != SYX_BANK_VOICES) {
+        if (b.info.kind == SYX_BAD && b.problem[0] && strcmp(b.problem, "Not there yet")) {
+            snprintf(msg, (size_t)cap, "%s isn't a bank: not changed", path);   /* never overwrite something else */
+            return false;
+        }
+        for (int k = 0; k < SYX_BANK_VOICES; k++) fm_init_voice(b.voice[k]);   /* a new user bank */
+    }
+    memcpy(b.voice[slot], voice, FM_VOICE_SIZE);
+    syx_sanitise(b.voice[slot]);
+    uint8_t *out = s_buf;                       /* the file: 4104 bytes */
+    syx_make_bank((const uint8_t (*)[FM_VOICE_SIZE])b.voice, out);
+    char full[PATH_LEN * 2 + 16], tmp[PATH_LEN * 2 + 20];
+    snprintf(full, sizeof(full), "%s/%s", SD_ROOT, path);
+    snprintf(tmp, sizeof(tmp), "%s.new", full);
+    if (!mount(msg, cap)) return false;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { snprintf(msg, (size_t)cap, "Couldn't write to the card"); return false; }
+    size_t w = fwrite(out, 1, SYX_BANK_FILE, f);
+    int c = fclose(f);
+    if (w != SYX_BANK_FILE || c != 0) { remove(tmp); snprintf(msg, (size_t)cap, "Couldn't write to the card"); return false; }
+    remove(full);                               /* (FAT can't rename over a file) */
+    if (rename(tmp, full) != 0) { snprintf(msg, (size_t)cap, "Saved as %s.new", path); return false; }
+    char nm[FM_NAME_LEN + 1];
+    fm_patch_name(voice, nm, sizeof(nm));
+    snprintf(msg, (size_t)cap, "Saved %s to User, slot %d", nm, slot + 1);
+    return true;
+}

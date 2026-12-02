@@ -10,7 +10,12 @@ tremolo; the mod wheel adds vibrato) and the pitch envelope. It plays DX7 patch 
 from the microSD card, chosen on the screen or by program change, as well as eight built-in sounds.
 After the voices come a chorus, a ping-pong delay and a plate reverb, and three macros (Brightness,
 Attack, Release) that work on any patch; the KeyLab's knobs 1-9 set them. A look-ahead limiter keeps
-16 loud notes clean.
+16 loud notes clean, and a click guard smooths the very fastest envelopes.
+
+**Editing:** the Edit button opens a patch editor: the algorithm drawn (tap an operator to edit it),
+each operator's frequency, level, sensitivities, envelope (drag its points) and level scaling, the
+pitch envelope, the LFO, transpose and name. Changes are heard at once, even on held notes; Compare
+plays the voice as it was. Save puts it into a slot of `sienna/User.syx`, an ordinary DX7 bank.
 
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
@@ -18,7 +23,8 @@ Attack, Release) that work on any patch; the KeyLab's knobs 1-9 set them. A look
 3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them. *Done.*
 4. **The rest of the voice:** keyboard scaling, velocity, the LFO and the pitch envelope, and a faster engine. *Done.*
 5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb. *Done.*
-6. **Later:** recording to the card, a step sequencer, and a full patch editor.
+6. **The patch editor.** *Done.* Next: the KeyLab's knobs on the editor's pages.
+7. **Later:** recording to the card, and a step sequencer.
 
 ## Hardware
 - **The board:** Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4 revision 3 or later, 32 MB flash,

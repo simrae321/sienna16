@@ -195,6 +195,34 @@ int main(void)
     CHECK(bank_load(top, &b) && b.voices == 1);
     CHECK(bank_find("sienna/Piano/*1") == p2 && bank_find("sienna/Organ/*0") == org);
 
+    /* ---- the user bank: made when first saved to, slots kept, found by the scan */
+    {
+        char m[80];
+        static bank_t u;
+        CHECK(!bank_read_path(BANK_USER_PATH, &u));
+        CHECK(bank_save_voice(BANK_USER_PATH, 4, V[2], m, sizeof m));
+        printf("%s\n", m);
+        CHECK(bank_read_path(BANK_USER_PATH, &u) && u.voices == 32 && u.info.checksum_ok);
+        CHECK(!memcmp(u.voice[4], V[2], FM_VOICE_SIZE));
+        char nm[16];
+        fm_patch_name(u.voice[0], nm, sizeof nm);
+        CHECK(!strcmp(nm, "INIT VOICE"));
+        CHECK(bank_save_voice(BANK_USER_PATH, 31, V[3], m, sizeof m));
+        CHECK(bank_read_path(BANK_USER_PATH, &u) && !memcmp(u.voice[4], V[2], FM_VOICE_SIZE) && !memcmp(u.voice[31], V[3], FM_VOICE_SIZE));
+        bank_scan(m, sizeof m);
+        int ui = bank_find(BANK_USER_PATH);
+        CHECK(ui > 0 && !strcmp(bank_name(ui), "User"));
+        /* something at that path that isn't a bank is never overwritten */
+        write_file(SD_ROOT "/sienna/Other.syx", junk, 5000);
+        CHECK(!bank_save_voice("sienna/Other.syx", 0, V[0], m, sizeof m));
+        printf("saving over junk: %s\n", m);
+        FILE *f = fopen(SD_ROOT "/sienna/Other.syx", "rb");
+        static uint8_t back[5000];
+        CHECK(f && fread(back, 1, 5000, f) == 5000 && !memcmp(back, junk, 5000));
+        if (f) fclose(f);
+        CHECK(!bank_save_voice(BANK_USER_PATH, 32, V[0], m, sizeof m));
+    }
+
     s_card = false;
     CHECK(bank_scan(msg, sizeof(msg)) == 0 && bank_count() == 1);
     printf("no card: %s\n", msg);

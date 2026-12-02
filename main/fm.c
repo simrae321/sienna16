@@ -381,28 +381,36 @@ static int transposed(const uint8_t *patch, int note)
     return n < 0 ? 0 : n > 127 ? 127 : n;
 }
 
+/* an operator's level and frequency for this note (at the start, or after an edit) */
+static void op_setup(fm_op_t *o, const uint8_t *p, int n, int vel)
+{
+    int x = n / 3 - 7;
+    x = x < 0 ? 0 : x > 31 ? 31 : x;
+    o->env.qrate_add = (p[FM_OP_RS] * x) >> 3;
+    int ol = fm_scale_level(p[FM_OP_OL]) + fm_level_scaling(p, n);
+    ol = (ol > 127 ? 127 : ol) << 5;
+    ol += fm_velocity_offset(vel, p[FM_OP_KVS] & 7);
+    o->env.out_level = (float)(ol < 0 ? 0 : ol);
+    o->base_inc = hz_inc(op_hz(p, n));
+    if (p[FM_OP_MODE]) o->inc = to_inc(o->base_inc);
+}
+
 void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel)
 {
     const bool fresh = !v->active;
     v->patch = patch;
     v->note = note;
+    v->vel = vel;
     v->held = true;
     v->active = true;
     if (fresh) v->bend = 1.0f;
     int n = transposed(patch, note);
-    int x = n / 3 - 7;
-    x = x < 0 ? 0 : x > 31 ? 31 : x;
     for (int k = 0; k < FM_OPS; k++) {
         fm_op_t *o = &v->op[k];
         const uint8_t *p = patch + fm_op_offset(k + 1, 0);
         if (fresh) { o->env.level = 0.0f; o->gain = 0; }
         if (fresh || patch[FM_OKS]) o->phase = 0;
-        o->env.qrate_add = (p[FM_OP_RS] * x) >> 3;
-        int ol = fm_scale_level(p[FM_OP_OL]) + fm_level_scaling(p, n);
-        ol = (ol > 127 ? 127 : ol) << 5;
-        ol += fm_velocity_offset(vel, p[FM_OP_KVS] & 7);
-        o->env.out_level = (float)(ol < 0 ? 0 : ol);
-        o->base_inc = hz_inc(op_hz(p, n));
+        op_setup(o, p, n, vel);
         o->inc = to_inc(o->base_inc);
         env_stage(&o->env, p, 0);
     }
@@ -410,6 +418,19 @@ void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel)
     penv_stage(&v->penv, patch, 0);
     v->lfo_delay = 0;
     if (s_lfo.sync) s_lfo.phase = 0x7FFFFFFFu;  /* key sync: the LFO starts afresh, half way through */
+}
+
+void fm_voice_refresh(fm_voice_t *v)
+{
+    if (!v->active) return;
+    const int n = transposed(v->patch, v->note);
+    for (int k = 0; k < FM_OPS; k++) {
+        fm_op_t *o = &v->op[k];
+        const uint8_t *p = v->patch + fm_op_offset(k + 1, 0);
+        op_setup(o, p, n, v->vel);
+        if (o->env.stage <= 3) env_stage(&o->env, p, o->env.stage);   /* the same stage, to its new level */
+    }
+    if (v->penv.stage <= 3) penv_stage(&v->penv, v->patch, v->penv.stage);
 }
 
 void fm_voice_off(fm_voice_t *v)

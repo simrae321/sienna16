@@ -31,6 +31,9 @@ void synth_midi(const midi_msg_t *m);                   /* the USB task only */
 /* A new patch (FM_VOICE_SIZE bytes, copied), for notes from now on; notes already sounding finish
  * with the old one. False if the last one hasn't been taken up yet: try again a little later. */
 bool synth_set_patch(const uint8_t *voice);
+/* One value of the patch now playing changed (the editor): offset into the FM_VOICE_SIZE bytes. Notes
+ * sounding take it up at once. False if the queue is full (it can't be, in practice). */
+bool synth_edit(int offset, int value);
 void synth_set_master(int v);                           /* 0..127; any task */
 int synth_master(void);
 void synth_render(float *left, float *right, int frames);   /* frames: a multiple of FM_BLOCK */
