@@ -7,7 +7,9 @@
 #pragma once
 #include <stdbool.h>
 
+#ifndef SD_ROOT                         /* the PC tests use a folder of their own */
 #define SD_ROOT "/sdcard"
+#endif
 #define SD_DIR  SD_ROOT "/sienna"
 
 bool sd_mount(char *msg, int cap);      /* false: msg says why ("No card", ...) */
