@@ -24,6 +24,10 @@ curves follow the DX7's measured behaviour as published in the Music Synthesizer
 by Raph Levien (Apache 2.0), which the Dexed emulator also uses, including the output-level table
 below level 20.
 
+## The effects
+`main/fx.c` comes from Amber 16 (the same author). Its reverb follows J. Dattorro's published plate
+design ("Effect Design, Part 1", J. Audio Eng. Soc., 1997).
+
 ## Trademarks
 Yamaha and DX7 are trademarks of Yamaha Corporation. Sienna 16 is an independent project, not
 connected with or endorsed by Yamaha. It reads patch banks in the DX7's published SysEx format; no

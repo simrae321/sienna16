@@ -153,7 +153,18 @@ int fm_level_scaling(const uint8_t *p, int note)
 static int qrate(int rate, int add)
 {
     int q = ((rate > 99 ? 99 : rate) * 41 >> 6) + add;
-    return q > 63 ? 63 : q;
+    return q > 63 ? 63 : q < 0 ? 0 : q;
+}
+
+/* the macros (step 5): on every patch, without changing it */
+static float s_bright_u;                        /* added to every modulator's level */
+static int s_attack_q, s_release_q;             /* added to the attack (rate 1) and release (rate 4) */
+
+void fm_macros(float brightness_steps, int attack_q, int release_q)
+{
+    s_bright_u = brightness_steps;
+    s_attack_q = attack_q;
+    s_release_q = release_q;
 }
 float fm_rate_per_s(int rate, int add)
 {
@@ -173,7 +184,8 @@ static void env_stage(fm_env_t *e, const uint8_t *p, int stage)
     if (stage > 3) return;
     e->target = env_target(e, p[FM_OP_L1 + stage]);
     e->rising = e->target > e->level;
-    e->rate = fm_rate_per_s(p[FM_OP_R1 + stage], e->qrate_add) / s_fs;
+    const int macro = stage == 0 ? s_attack_q : stage == 3 ? s_release_q : 0;
+    e->rate = fm_rate_per_s(p[FM_OP_R1 + stage], e->qrate_add + macro) / s_fs;
 }
 
 /* move on by n samples */
@@ -348,6 +360,7 @@ void fm_init(float fs)
     for (int i = 0; i < SINE_N; i++) s_sin[i] = (int32_t)lrint(sin(2.0 * M_PI * i / SINE_N) * 1073741824.0);
     for (int i = 0; i < SINE_N; i++) s_dsin[i] = s_sin[(i + 1) & (SINE_N - 1)] - s_sin[i];
     memset(&s_lfo, 0, sizeof(s_lfo));
+    fm_macros(0.0f, 0, 0);
     uint8_t init[FM_VOICE_SIZE];
     fm_init_voice(init);
     fm_lfo_patch(init);
@@ -451,6 +464,7 @@ bool fm_voice_render(fm_voice_t *v, float *out)
         g0[k] = o->gain;
         env_run(&o->env, p, FM_BLOCK);
         float level = o->env.level;
+        if (!(a->carriers & (1u << k)) && level > LVL_MIN) level += s_bright_u;   /* the Brightness macro */
         if (amod > 0.0f) level -= amod * s_ams[p[FM_OP_AMS] & 3];
         g1[k] = o->gain = level_gain(level);
         if (!p[FM_OP_MODE]) o->inc = to_inc(o->base_inc * ratio);
