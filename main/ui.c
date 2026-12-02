@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdint.h>
 #include "lvgl.h"
+#include "ui_kit.h"
 #include "board.h"
 #include "usb_midi.h"
 #include "audio_out.h"
@@ -18,6 +19,7 @@
 #include "patches.h"
 #include "bank.h"
 #include "syx.h"
+#include "editor.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -112,107 +114,18 @@ void ui_midi(const midi_msg_t *m)
     UNLOCK();
 }
 
-/* ------------------------------------------------------------ building blocks */
-#define C_BG      0x101418
-#define C_PANEL   0x1A2026
-#define C_LINE    0x2C343C
-#define C_KEY     0x262D34
-#define C_TEXT    0xE6EAEE
-#define C_DIM     0x8A949E
-#define C_ACCENT  0xE8794A                     /* sienna */
-#define C_OK      0x4CD08A
-#define C_BLUE    0x6AB7FF
-
-static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg)
-{
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_set_pos(o, x, y);
-    lv_obj_set_size(o, w, h);
-    lv_obj_set_style_bg_color(o, lv_color_hex(bg), 0);
-    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-    return o;
-}
-
-static lv_obj_t *text(lv_obj_t *parent, int x, int y, const lv_font_t *f, uint32_t col, const char *s)
-{
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_set_pos(l, x, y);
-    lv_obj_set_style_text_font(l, f, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
-    lv_label_set_text(l, s);
-    return l;
-}
-
-static lv_obj_t *centred(lv_obj_t *parent, int y, int w, const lv_font_t *f, uint32_t col, const char *s)
-{
-    lv_obj_t *l = text(parent, 0, y, f, col, s);
-    lv_obj_set_width(l, w);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
-    return l;
-}
-
-static lv_obj_t *bar(lv_obj_t *parent, int x, int y, int w, int h, int lo, int hi, uint32_t col)
-{
-    lv_obj_t *b = lv_bar_create(parent);
-    lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, w, h);
-    lv_bar_set_range(b, lo, hi);
-    lv_obj_set_style_radius(b, 3, 0);
-    lv_obj_set_style_radius(b, 3, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(b, lv_color_hex(C_LINE), 0);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(col), LV_PART_INDICATOR);
-    lv_obj_set_style_anim_duration(b, 0, 0);
-    lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    return b;
-}
-
-static lv_obj_t *button(lv_obj_t *parent, int x, int y, int w, int h, const char *label, lv_event_cb_t cb, void *arg)
-{
-    lv_obj_t *b = lv_button_create(parent);
-    lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, w, h);
-    lv_obj_set_style_bg_color(b, lv_color_hex(C_KEY), 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(C_LINE), LV_STATE_PRESSED);
-    lv_obj_set_style_radius(b, 8, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, label);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(C_TEXT), 0);
-    lv_obj_center(l);
-    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, arg);
-    return b;
-}
-
-static lv_obj_t *slider(lv_obj_t *parent, int x, int y, int w, int lo, int hi, int v, lv_event_cb_t cb)
-{
-    lv_obj_t *s = lv_slider_create(parent);
-    lv_obj_set_pos(s, x, y);
-    lv_obj_set_size(s, w, 14);
-    lv_slider_set_range(s, lo, hi);
-    lv_slider_set_value(s, v, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(s, lv_color_hex(C_LINE), 0);
-    lv_obj_set_style_bg_color(s, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s, lv_color_hex(C_TEXT), LV_PART_KNOB);
-    lv_obj_set_ext_click_area(s, 16);
-    lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL);
-    return s;
-}
+/* ------------------------------------------------------------ building blocks: ui_kit.c */
 
 /* a panel with a heading, and room for two lines of text */
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, const char *title, lv_obj_t **line1, lv_obj_t **line2)
 {
-    lv_obj_t *p = box(parent, x, y, w, h, C_PANEL);
+    lv_obj_t *p = kit_box(parent, x, y, w, h, C_PANEL);
     lv_obj_set_style_radius(p, 10, 0);
-    text(p, 16, 12, &lv_font_montserrat_12, C_DIM, title);
-    *line1 = text(p, 16, 34, &lv_font_montserrat_22, C_TEXT, "");
+    kit_text(p, 16, 12, &lv_font_montserrat_12, C_DIM, title);
+    *line1 = kit_text(p, 16, 34, &lv_font_montserrat_22, C_TEXT, "");
     lv_obj_set_width(*line1, w - 32);
     lv_label_set_long_mode(*line1, LV_LABEL_LONG_DOT);
-    *line2 = text(p, 16, 66, &lv_font_montserrat_16, C_DIM, "");
+    *line2 = kit_text(p, 16, 66, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_width(*line2, w - 32);
     lv_label_set_long_mode(*line2, LV_LABEL_LONG_DOT);
     return p;
@@ -244,22 +157,22 @@ static void build_keyboard(lv_obj_t *scr, int x, int y0, int w, int h)
     int whites = 0;
     for (int n = KEY_LO; n <= KEY_HI; n++) whites += !is_black(n);
     const int kw = (w - 4) / whites, left = x + (w - kw * whites) / 2, bw = kw * 6 / 10, bh = h * 6 / 10;
-    lv_obj_t *kbd = box(scr, left - 2, y0 - 2, kw * whites + 4, h + 4, 0x000000);
+    lv_obj_t *kbd = kit_box(scr, left - 2, y0 - 2, kw * whites + 4, h + 4, 0x000000);
     int wx = 0;
     for (int n = KEY_LO; n <= KEY_HI; n++)          /* white keys first, so the black ones sit on top */
         if (!is_black(n)) {
-            s_key[n] = box(kbd, 2 + wx * kw, 2, kw - 2, h, 0xF2F2EE);
+            s_key[n] = kit_box(kbd, 2 + wx * kw, 2, kw - 2, h, 0xF2F2EE);
             lv_obj_set_style_radius(s_key[n], 3, 0);
             if (n % 12 == 0) {
                 char nn[8];
-                centred(s_key[n], h - 18, kw - 2, &lv_font_montserrat_12, 0x60666C, note_name(n, nn, sizeof(nn)));
+                kit_centred(s_key[n], h - 18, kw - 2, &lv_font_montserrat_12, 0x60666C, note_name(n, nn, sizeof(nn)));
             }
             wx++;
         }
     wx = 0;
     for (int n = KEY_LO; n <= KEY_HI; n++) {
         if (!is_black(n)) { wx++; continue; }
-        s_key[n] = box(kbd, 2 + wx * kw - bw / 2 - 1, 2, bw, bh, 0x15181B);
+        s_key[n] = kit_box(kbd, 2 + wx * kw - bw / 2 - 1, 2, bw, bh, 0x15181B);
         lv_obj_set_style_radius(s_key[n], 2, 0);
     }
 }
@@ -284,7 +197,7 @@ static void splash_fade(lv_timer_t *t)
 }
 static void build_splash(void)
 {
-    s_splash = box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    s_splash = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
     lv_obj_add_flag(s_splash, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_splash, splash_tap, LV_EVENT_CLICKED, NULL);
     lv_obj_t *name = lv_label_create(s_splash);
@@ -297,7 +210,7 @@ static void build_splash(void)
     lv_obj_set_style_transform_pivot_x(name, lv_obj_get_width(name) / 2, 0);
     lv_obj_set_style_transform_pivot_y(name, lv_obj_get_height(name) / 2, 0);
     lv_obj_align(name, LV_ALIGN_CENTER, 0, -60);
-    box(s_splash, 312, 330, 400, 3, C_ACCENT);                  /* a sienna rule */
+    kit_box(s_splash, 312, 330, 400, 3, C_ACCENT);                  /* a sienna rule */
     lv_obj_t *sub = lv_label_create(s_splash);
     lv_label_set_text(sub, "FM synthesiser");
     lv_obj_set_style_text_font(sub, &lv_font_montserrat_22, 0);
@@ -323,6 +236,7 @@ static bank_t *s_cur, *s_viewed;                /* in PSRAM: about 5 KB each */
 static int s_bank, s_patch, s_view = -1;
 static uint8_t s_voice[FM_VOICE_SIZE];
 static bool s_voice_waiting;                    /* chosen, but not yet taken by the synth */
+static bool s_edited;                           /* changed in the editor since it was chosen */
 static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname, *s_op_role[FM_OPS], *s_op_freq[FM_OPS], *s_op_lvl[FM_OPS], *s_op_box[FM_OPS];
 static lv_timer_t *s_save_timer;
 
@@ -395,6 +309,7 @@ static void show_patch(void)
 {
     char b[48];
     fm_patch_name(s_voice, b, sizeof(b));
+    if (s_edited) strcat(b, " *");                  /* edited, not saved */
     lv_label_set_text(s_pname, b[0] ? b : "(no name)");
     if (s_cur->problem[0] && s_cur->info.kind == SYX_BANK) snprintf(b, sizeof(b), "%d / %d    %s", s_patch + 1, s_cur->voices, "checksum off");
     else snprintf(b, sizeof(b), "%d / %d", s_patch + 1, s_cur->voices);
@@ -431,6 +346,7 @@ static void choose_voice(int i)
     const int n = s_cur->voices > 0 ? s_cur->voices : 1;
     s_patch = ((i % n) + n) % n;
     memcpy(s_voice, s_cur->voice[s_patch], FM_VOICE_SIZE);
+    s_edited = false;
     s_voice_waiting = !synth_set_patch(s_voice);
     show_patch();
     save_later();
@@ -554,15 +470,15 @@ static void browser_open(lv_event_t *e)
 {
     (void)e;
     if (s_browser) return;
-    s_browser = box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    s_browser = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
     lv_obj_add_flag(s_browser, LV_OBJ_FLAG_CLICKABLE);      /* nothing underneath is touched */
-    lv_obj_t *t = text(s_browser, 16, 16, &lv_font_montserrat_28, C_ACCENT, "PATCH BANKS");
+    lv_obj_t *t = kit_text(s_browser, 16, 16, &lv_font_montserrat_28, C_ACCENT, "PATCH BANKS");
     lv_obj_set_style_text_letter_space(t, 2, 0);
     char b[64];
     const int n = bank_count();
     snprintf(b, sizeof(b), "%d bank%s on the card, and the built-in sounds", n - 1, n - 1 == 1 ? "" : "s");
-    text(s_browser, 280, 24, &lv_font_montserrat_16, C_DIM, b);
-    button(s_browser, 1024 - 12 - 120, 10, 120, 44, "Done", browser_close, NULL);
+    kit_text(s_browser, 280, 24, &lv_font_montserrat_16, C_DIM, b);
+    kit_button(s_browser, 1024 - 12 - 120, 10, 120, 44, "Done", browser_close, NULL);
 
     s_blist = lv_obj_create(s_browser);                     /* the banks: a scrolling column */
     lv_obj_remove_style_all(s_blist);
@@ -574,7 +490,7 @@ static void browser_open(lv_event_t *e)
     lv_obj_set_scrollbar_mode(s_blist, LV_SCROLLBAR_MODE_ACTIVE);
     s_bbtn = calloc((size_t)n, sizeof(lv_obj_t *));
     for (int i = 0; i < n && s_bbtn; i++) {
-        lv_obj_t *bt = button(s_blist, 0, 0, 316, 46, "", bank_tap, (void *)(intptr_t)i);
+        lv_obj_t *bt = kit_button(s_blist, 0, 0, 316, 46, "", bank_tap, (void *)(intptr_t)i);
         lv_obj_t *l = lv_obj_get_child(bt, 0);
         lv_label_set_text(l, bank_name(i));
         lv_obj_set_width(l, 290);
@@ -584,13 +500,13 @@ static void browser_open(lv_event_t *e)
     }
 
     const int gx = 356, gy = 100, gw = 1024 - 12 - gx;      /* the voices: 4 across, 8 down */
-    s_vhead = text(s_browser, gx, 70, &lv_font_montserrat_16, C_TEXT, "");
+    s_vhead = kit_text(s_browser, gx, 70, &lv_font_montserrat_16, C_TEXT, "");
     lv_obj_set_width(s_vhead, gw);
     lv_label_set_long_mode(s_vhead, LV_LABEL_LONG_DOT);
     const int cw = (gw - (GRID_COLS - 1) * 8) / GRID_COLS, ch = (600 - gy - 12 - 7 * 6) / 8;
     for (int k = 0; k < SYX_BANK_VOICES; k++) {
         int c = k / 8, r = k % 8;                           /* down the columns, as the DX7 numbers them */
-        lv_obj_t *bt = button(s_browser, gx + c * (cw + 8), gy + r * (ch + 6), cw, ch, "", voice_tap, (void *)(intptr_t)k);
+        lv_obj_t *bt = kit_button(s_browser, gx + c * (cw + 8), gy + r * (ch + 6), cw, ch, "", voice_tap, (void *)(intptr_t)k);
         lv_obj_t *l = lv_obj_get_child(bt, 0);
         lv_obj_set_width(l, cw - 16);
         lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
@@ -604,46 +520,73 @@ static void browser_open(lv_event_t *e)
 
 static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 {
-    lv_obj_t *p = box(scr, x, y, w, h, C_PANEL);
+    lv_obj_t *p = kit_box(scr, x, y, w, h, C_PANEL);
     lv_obj_set_style_radius(p, 10, 0);
-    text(p, 16, 12, &lv_font_montserrat_12, C_DIM, "VOICE");
-    lv_obj_t *bt = button(p, 16, 34, 56, 52, LV_SYMBOL_LEFT, step_patch, (void *)(intptr_t)-1);
+    kit_text(p, 16, 12, &lv_font_montserrat_12, C_DIM, "VOICE");
+    lv_obj_t *bt = kit_button(p, 16, 34, 56, 52, LV_SYMBOL_LEFT, step_patch, (void *)(intptr_t)-1);
     lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
-    s_pname = text(p, 88, 34, &lv_font_montserrat_28, C_ACCENT, "");
+    s_pname = kit_text(p, 88, 34, &lv_font_montserrat_28, C_ACCENT, "");
     lv_obj_set_width(s_pname, 260);
     lv_label_set_long_mode(s_pname, LV_LABEL_LONG_DOT);
-    s_pnum = text(p, 88, 68, &lv_font_montserrat_16, C_DIM, "");
+    s_pnum = kit_text(p, 88, 68, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_width(s_pnum, 260);
     lv_label_set_long_mode(s_pnum, LV_LABEL_LONG_CLIP);
-    bt = button(p, 356, 34, 56, 52, LV_SYMBOL_RIGHT, step_patch, (void *)(intptr_t)1);
+    bt = kit_button(p, 356, 34, 56, 52, LV_SYMBOL_RIGHT, step_patch, (void *)(intptr_t)1);
     lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
     /* the bank: its name, the steppers and the browser */
-    text(p, 440, 12, &lv_font_montserrat_12, C_DIM, "BANK");
-    s_bname = text(p, 440, 30, &lv_font_montserrat_22, C_TEXT, "");
+    kit_text(p, 440, 12, &lv_font_montserrat_12, C_DIM, "BANK");
+    s_bname = kit_text(p, 440, 30, &lv_font_montserrat_22, C_TEXT, "");
     lv_obj_set_width(s_bname, 300);
     lv_label_set_long_mode(s_bname, LV_LABEL_LONG_DOT);
-    s_palg = text(p, 440, 64, &lv_font_montserrat_16, C_DIM, "");
-    bt = button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 30, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
-    bt = button(p, w - 16 - 120 - 8 - 52, 30, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
-    button(p, w - 16 - 120, 30, 120, 50, "Browse", browser_open, NULL);
+    s_palg = kit_text(p, 440, 64, &lv_font_montserrat_16, C_DIM, "");
+    bt = kit_button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 30, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
+    bt = kit_button(p, w - 16 - 120 - 8 - 52, 30, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
+    kit_button(p, w - 16 - 120, 30, 120, 50, "Browse", browser_open, NULL);
     /* the operators, 6 on the left as in the DX7's diagrams: what each does, its frequency, its level */
     const int ow = (w - 32 - 5 * 8) / FM_OPS, oy = 98;
     for (int k = 0; k < FM_OPS; k++) {
         int op = FM_OPS - k;
-        lv_obj_t *o = box(p, 16 + k * (ow + 8), oy, ow, h - oy - 12, C_BG);
+        lv_obj_t *o = kit_box(p, 16 + k * (ow + 8), oy, ow, h - oy - 12, C_BG);
         lv_obj_set_style_radius(o, 6, 0);
         lv_obj_set_style_border_width(o, 2, 0);
         s_op_box[op - 1] = o;
-        s_op_role[op - 1] = text(o, 10, 5, &lv_font_montserrat_12, C_DIM, "");
+        s_op_role[op - 1] = kit_text(o, 10, 5, &lv_font_montserrat_12, C_DIM, "");
         lv_obj_set_width(s_op_role[op - 1], ow - 20);
         lv_label_set_long_mode(s_op_role[op - 1], LV_LABEL_LONG_CLIP);
-        s_op_freq[op - 1] = text(o, 10, 22, &lv_font_montserrat_16, C_TEXT, "");
+        s_op_freq[op - 1] = kit_text(o, 10, 22, &lv_font_montserrat_16, C_TEXT, "");
         lv_obj_set_width(s_op_freq[op - 1], ow - 60);
         lv_label_set_long_mode(s_op_freq[op - 1], LV_LABEL_LONG_CLIP);
-        s_op_lvl[op - 1] = text(o, 0, 14, &lv_font_montserrat_22, C_TEXT, "");
+        s_op_lvl[op - 1] = kit_text(o, 0, 14, &lv_font_montserrat_22, C_TEXT, "");
         lv_obj_set_width(s_op_lvl[op - 1], ow - 12);
         lv_obj_set_style_text_align(s_op_lvl[op - 1], LV_TEXT_ALIGN_RIGHT, 0);
     }
+}
+
+/* ------------------------------------------------------------ the editor (step 6): editor.c */
+static void edit_closed(bool changed)
+{
+    if (changed) s_edited = true;
+    show_patch();
+}
+
+/* saved into the user bank: look at the card again, and play it from there */
+static void edit_saved(const char *path, int slot)
+{
+    char msg[64];
+    bool found = bank_scan(msg, sizeof(msg)) > 0 || strcmp(msg, "0 banks") == 0;
+    show_card(found, msg);
+    s_view = -1;
+    int i = bank_find(path);
+    if (i > 0) set_bank(i, slot);
+    s_edited = false;
+    show_patch();
+}
+
+static void edit_open(lv_event_t *e)
+{
+    (void)e;
+    static const editor_hooks_t hooks = { edit_closed, edit_saved };
+    editor_open(s_voice, &hooks);
 }
 
 /* ------------------------------------------------------------ the effects page (step 5)
@@ -751,40 +694,40 @@ static void fx_control(lv_obj_t *p, int id, const char *label, int x, int y)
     for (int i = 0; i < 9; i++) if (knob_order[i] == id) k = i + 1;
     if (k) snprintf(b, sizeof(b), "%s   #%d", label, k);
     else snprintf(b, sizeof(b), "%s", label);
-    text(p, x, y, &lv_font_montserrat_16, C_TEXT, b);
-    s_fx_val[id] = text(p, x, y, &lv_font_montserrat_16, C_ACCENT, "");
+    kit_text(p, x, y, &lv_font_montserrat_16, C_TEXT, b);
+    s_fx_val[id] = kit_text(p, x, y, &lv_font_montserrat_16, C_ACCENT, "");
     lv_obj_set_width(s_fx_val[id], 300);
     lv_obj_set_style_text_align(s_fx_val[id], LV_TEXT_ALIGN_RIGHT, 0);
-    s_fx_sl[id] = slider(p, x + 6, y + 32, 288, 0, 127, synth_get(id), fx_slider_cb);
-    lv_obj_remove_event_cb(s_fx_sl[id], fx_slider_cb);         /* (slider() adds it without the id) */
+    s_fx_sl[id] = kit_slider(p, x + 6, y + 32, 288, 0, 127, synth_get(id), fx_slider_cb);
+    lv_obj_remove_event_cb(s_fx_sl[id], fx_slider_cb);         /* (kit_slider() adds it without the id) */
     lv_obj_add_event_cb(s_fx_sl[id], fx_slider_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)id);
     fx_show(id);
 }
 
 static void fx_heading(lv_obj_t *p, int x, int y, const char *t)
 {
-    text(p, x, y, &lv_font_montserrat_12, C_DIM, t);
-    box(p, x, y + 18, 300, 1, C_LINE);
+    kit_text(p, x, y, &lv_font_montserrat_12, C_DIM, t);
+    kit_box(p, x, y + 18, 300, 1, C_LINE);
 }
 
 static void fx_open(lv_event_t *e)
 {
     (void)e;
     if (s_fxpage) return;
-    s_fxpage = box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    s_fxpage = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
     lv_obj_add_flag(s_fxpage, LV_OBJ_FLAG_CLICKABLE);       /* nothing underneath is touched */
-    lv_obj_t *t = text(s_fxpage, 16, 16, &lv_font_montserrat_28, C_ACCENT, "EFFECTS & MACROS");
+    lv_obj_t *t = kit_text(s_fxpage, 16, 16, &lv_font_montserrat_28, C_ACCENT, "EFFECTS & MACROS");
     lv_obj_set_style_text_letter_space(t, 2, 0);
-    text(s_fxpage, 380, 24, &lv_font_montserrat_16, C_DIM, "The same for every patch");
-    button(s_fxpage, 1024 - 12 - 120, 10, 120, 44, "Done", fx_close, NULL);
+    kit_text(s_fxpage, 380, 24, &lv_font_montserrat_16, C_DIM, "The same for every patch");
+    kit_button(s_fxpage, 1024 - 12 - 120, 10, 120, 44, "Done", fx_close, NULL);
     const int c1 = 24, c2 = 362, c3 = 700, y0 = 76, row = 74;
     fx_heading(s_fxpage, c1, y0, "MACROS: CENTRE IS AS THE PATCH");
     fx_control(s_fxpage, SET_BRIGHT, "Brightness", c1, y0 + 30);
     fx_control(s_fxpage, SET_ATTACK, "Attack", c1, y0 + 30 + row);
     fx_control(s_fxpage, SET_RELEASE, "Release", c1, y0 + 30 + 2 * row);
-    button(s_fxpage, c1, y0 + 30 + 3 * row, 300, 44, "Back to the patch", fx_reset_macros, NULL);
+    kit_button(s_fxpage, c1, y0 + 30 + 3 * row, 300, 44, "Back to the patch", fx_reset_macros, NULL);
     fx_heading(s_fxpage, c1, y0 + 30 + 4 * row, "CLICK GUARD");
-    lv_obj_t *cg = text(s_fxpage, c1, y0 + 30 + 4 * row + 30, &lv_font_montserrat_16, C_DIM,
+    lv_obj_t *cg = kit_text(s_fxpage, c1, y0 + 30 + 4 * row + 30, &lv_font_montserrat_16, C_DIM,
                         "Notes start and stop over\nat least 3 ms, without a click");
     lv_obj_set_style_text_line_space(cg, 4, 0);
     s_guard_sw = lv_switch_create(s_fxpage);
@@ -806,7 +749,7 @@ static void fx_open(lv_event_t *e)
     fx_control(s_fxpage, SET_REV_LEVEL, "Level", c3, y0 + 30);
     fx_control(s_fxpage, SET_REV_TIME, "Time", c3, y0 + 30 + row);
     fx_control(s_fxpage, SET_REV_TONE, "Tone", c3, y0 + 30 + 2 * row);
-    lv_obj_t *n = text(s_fxpage, c3, y0 + 30 + 3 * row + 4, &lv_font_montserrat_16, C_DIM,
+    lv_obj_t *n = kit_text(s_fxpage, c3, y0 + 30 + 3 * row + 4, &lv_font_montserrat_16, C_DIM,
                        "#1 to #9: the KeyLab's knobs.\nThe delay and reverb are sends:\nturned down, their tails ring on.");
     lv_obj_set_style_text_line_space(n, 6, 0);
 }
@@ -857,7 +800,8 @@ static void refresh(lv_timer_t *t)
     m = s_m;
     s_m.program = -1;
     UNLOCK();
-    if (m.program >= 0) choose_voice(m.program);    /* a program change: that voice in the bank */
+    if (m.program >= 0 && !editor_is_open()) choose_voice(m.program);   /* a program change: that voice (not while editing) */
+    editor_tick();
     seen = m.changes;
     for (int n = KEY_LO; n <= KEY_HI; n++)
         if (m.vel[n] != s_shown_vel[n]) { s_shown_vel[n] = m.vel[n]; key_colour(n, m.vel[n]); }
@@ -927,15 +871,16 @@ void ui_start(void)
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
     /* top: the name, and what this build is */
-    lv_obj_t *n = text(scr, 16, 14, &lv_font_montserrat_28, C_ACCENT, "SIENNA 16");
+    lv_obj_t *n = kit_text(scr, 16, 14, &lv_font_montserrat_28, C_ACCENT, "SIENNA 16");
     lv_obj_set_style_text_letter_space(n, 3, 0);
     char b[64];
     snprintf(b, sizeof(b), "version %s", APP_VERSION());
-    lv_obj_t *v = text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
+    lv_obj_t *v = kit_text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 5: effects and macros.");
-    button(scr, 1024 - 16 - 110 - 140, 10, 140, 44, "Effects", fx_open, NULL);
+    kit_text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 6: the patch editor.");
+    kit_button(scr, 1024 - 16 - 110 - 140, 10, 140, 44, "Effects", fx_open, NULL);
+    kit_button(scr, 1024 - 16 - 110 - 140 - 10 - 120, 10, 120, 44, "Edit", edit_open, NULL);
 
     /* what's connected */
     panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);
@@ -944,7 +889,7 @@ void ui_start(void)
     lv_obj_set_width(s_sd1, 200);
     lv_obj_set_width(s_sd2, 296);
     lv_obj_set_height(s_sd2, 22);
-    button(sd, 328 - 16 - 92, 26, 92, 40, "Check", check_card, NULL);
+    kit_button(sd, 328 - 16 - 92, 26, 92, 40, "Check", check_card, NULL);
 
     /* the sound: the bank and voice chosen last time, if they're still there */
     build_patch_panel(scr, 12, 176, 1000, 162);
@@ -964,43 +909,43 @@ void ui_start(void)
 
     /* the wheels and pedal */
     int yb = 452;
-    text(scr, 16, yb, &lv_font_montserrat_12, C_DIM, "PITCH BEND");
-    s_bend = bar(scr, 16, yb + 20, 200, 14, -8192, 8191, C_BLUE);
+    kit_text(scr, 16, yb, &lv_font_montserrat_12, C_DIM, "PITCH BEND");
+    s_bend = kit_bar(scr, 16, yb + 20, 200, 14, -8192, 8191, C_BLUE);
     lv_bar_set_mode(s_bend, LV_BAR_MODE_SYMMETRICAL);
-    s_bend_v = text(scr, 16, yb, &lv_font_montserrat_12, C_TEXT, "+0.00");
+    s_bend_v = kit_text(scr, 16, yb, &lv_font_montserrat_12, C_TEXT, "+0.00");
     lv_obj_set_width(s_bend_v, 200);
     lv_obj_set_style_text_align(s_bend_v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 240, yb, &lv_font_montserrat_12, C_DIM, "MOD WHEEL");
-    s_mod = bar(scr, 240, yb + 20, 200, 14, 0, 127, C_BLUE);
-    s_mod_v = text(scr, 240, yb, &lv_font_montserrat_12, C_TEXT, "0 %");
+    kit_text(scr, 240, yb, &lv_font_montserrat_12, C_DIM, "MOD WHEEL");
+    s_mod = kit_bar(scr, 240, yb + 20, 200, 14, 0, 127, C_BLUE);
+    s_mod_v = kit_text(scr, 240, yb, &lv_font_montserrat_12, C_TEXT, "0 %");
     lv_obj_set_width(s_mod_v, 200);
     lv_obj_set_style_text_align(s_mod_v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 464, yb, &lv_font_montserrat_12, C_DIM, "SUSTAIN");
-    s_pedal = box(scr, 464, yb + 20, 64, 14, C_LINE);
+    kit_text(scr, 464, yb, &lv_font_montserrat_12, C_DIM, "SUSTAIN");
+    s_pedal = kit_box(scr, 464, yb + 20, 64, 14, C_LINE);
     lv_obj_set_style_radius(s_pedal, 7, 0);
 
     /* the volumes: the synth's (fader 9 or CC 7 move it too) and the speaker's */
-    text(scr, 560, yb, &lv_font_montserrat_12, C_DIM, "VOLUME  (fader 9)");
-    s_vol = slider(scr, 560, yb + 20, 200, 0, 127, synth_master(), volume_cb);
-    s_vol_v = text(scr, 560, yb, &lv_font_montserrat_12, C_TEXT, "");
+    kit_text(scr, 560, yb, &lv_font_montserrat_12, C_DIM, "VOLUME  (fader 9)");
+    s_vol = kit_slider(scr, 560, yb + 20, 200, 0, 127, synth_master(), volume_cb);
+    s_vol_v = kit_text(scr, 560, yb, &lv_font_montserrat_12, C_TEXT, "");
     lv_obj_set_width(s_vol_v, 200);
     lv_obj_set_style_text_align(s_vol_v, LV_TEXT_ALIGN_RIGHT, 0);
     show_volume(synth_master());
-    s_lim = text(scr, 560, yb + 44, &lv_font_montserrat_12, C_ACCENT, "");     /* the limiter, when it's working */
-    text(scr, 796, yb, &lv_font_montserrat_12, C_DIM, "SPEAKER");
-    slider(scr, 796, yb + 20, 200, 0, 100, 60, speaker_cb);
-    s_spk_v = text(scr, 796, yb, &lv_font_montserrat_12, C_TEXT, "60 %");
+    s_lim = kit_text(scr, 560, yb + 44, &lv_font_montserrat_12, C_ACCENT, "");     /* the limiter, when it's working */
+    kit_text(scr, 796, yb, &lv_font_montserrat_12, C_DIM, "SPEAKER");
+    kit_slider(scr, 796, yb + 20, 200, 0, 100, 60, speaker_cb);
+    s_spk_v = kit_text(scr, 796, yb, &lv_font_montserrat_12, C_TEXT, "60 %");
     lv_obj_set_width(s_spk_v, 200);
     lv_obj_set_style_text_align(s_spk_v, LV_TEXT_ALIGN_RIGHT, 0);
 
     /* bottom: how the sound is doing, each figure in its own place */
-    box(scr, 12, 540, 1000, 1, C_LINE);
-    text(scr, 16, 556, &lv_font_montserrat_16, C_DIM, "Sienna 16  |  S. Rae 2026");
+    kit_box(scr, 12, 540, 1000, 1, C_LINE);
+    kit_text(scr, 16, 556, &lv_font_montserrat_16, C_DIM, "Sienna 16  |  S. Rae 2026");
     for (int i = 0; i < ST_N; i++) {
-        s_stat[i] = text(scr, s_stat_x[i], 556, &lv_font_montserrat_16, C_DIM, "");
+        s_stat[i] = kit_text(scr, s_stat_x[i], 556, &lv_font_montserrat_16, C_DIM, "");
         lv_obj_set_width(s_stat[i], s_stat_w[i]);
         lv_label_set_long_mode(s_stat[i], LV_LABEL_LONG_CLIP);
-        text(scr, s_stat_x[i] - 13, 556, &lv_font_montserrat_16, 0x5A646E, "|");
+        kit_text(scr, s_stat_x[i] - 13, 556, &lv_font_montserrat_16, 0x5A646E, "|");
     }
 
     s_m.changes = 1;                                    /* draw it all once */

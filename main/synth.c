@@ -22,6 +22,11 @@ static volatile int s_req_ready;
 static uint8_t s_slot[2][FM_VOICE_SIZE];
 static int s_cur;
 
+/* edits to the patch playing (the editor): offset << 8 | value, one task in, the audio task out */
+#define EQLEN 256
+static uint32_t s_eq[EQLEN];
+static volatile uint32_t s_eqw, s_eqr;
+
 typedef struct {
     fm_voice_t fm;
     bool sus;                                           /* the key is up, but the pedal holds it */
@@ -151,6 +156,7 @@ void synth_init(float fs)
     fm_init_voice(s_slot[1]);
     s_cur = 0;
     s_req_ready = 0;
+    s_eqw = s_eqr = 0;
     s_bend = 1.0f;
     s_pedal = false;
     s_gain = s_gain_to = master_gain(s_master);
@@ -181,6 +187,34 @@ bool synth_set_patch(const uint8_t *voice)
     memcpy(s_req, voice, FM_VOICE_SIZE);
     __atomic_store_n(&s_req_ready, 1, __ATOMIC_RELEASE);
     return true;
+}
+
+bool synth_edit(int offset, int value)
+{
+    if (offset < 0 || offset >= FM_VOICE_SIZE) return false;
+    uint32_t w = s_eqw;
+    if (w - __atomic_load_n(&s_eqr, __ATOMIC_ACQUIRE) >= EQLEN) return false;
+    s_eq[w & (EQLEN - 1)] = (uint32_t)offset << 8 | (uint8_t)value;
+    __atomic_store_n(&s_eqw, w + 1, __ATOMIC_RELEASE);
+    return true;
+}
+
+/* in the audio task: the edits into the patch playing, and the notes on it brought up to date */
+static void take_edits(void)
+{
+    bool ops = false, lfo = false;
+    while (s_eqr != __atomic_load_n(&s_eqw, __ATOMIC_ACQUIRE)) {
+        uint32_t e = s_eq[s_eqr & (EQLEN - 1)];
+        int off = (int)(e >> 8);
+        s_slot[s_cur][off] = (uint8_t)(e & 0xFF);
+        if (off < FM_PR1 || off == FM_TRNSP || (off >= FM_PR1 && off < FM_ALG)) ops = true;
+        if (off >= FM_LFS && off <= FM_LFW) lfo = true;
+        __atomic_store_n(&s_eqr, s_eqr + 1, __ATOMIC_RELEASE);
+    }
+    if (lfo) fm_lfo_patch(s_slot[s_cur]);
+    if (ops)
+        for (int i = 0; i < SYNTH_VOICES; i++)
+            if (s_v[i].fm.active && s_v[i].fm.patch == s_slot[s_cur]) fm_voice_refresh(&s_v[i].fm);
 }
 
 void synth_set_master(int v) { s_master = v < 0 ? 0 : v > 127 ? 127 : v; }
@@ -329,6 +363,7 @@ float synth_limiting(void)
 void synth_render(float *L, float *R, int n)
 {
     if (__atomic_load_n(&s_req_ready, __ATOMIC_ACQUIRE)) take_patch();
+    take_edits();
     apply_settings();                                   /* before the notes: they start with the settings as they are now */
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
         if (s_q[s_qr & (QLEN - 1)].cable == 0) handle(&s_q[s_qr & (QLEN - 1)]);   /* not the KeyLab's DAW port */

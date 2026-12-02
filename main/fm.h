@@ -102,6 +102,7 @@ typedef struct {
     uint32_t lfo_delay;                 /* how far through the LFO's delay (2^32: all the way) */
     float bend;                         /* pitch bend, as a ratio */
     int note;                           /* the key played, before transpose */
+    int vel;                            /* and how hard */
     bool held;                          /* the key, or the pedal, is holding it */
     bool active;
 } fm_voice_t;
@@ -112,6 +113,9 @@ void fm_init(float sample_rate);
 void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel);
 void fm_voice_off(fm_voice_t *v);                       /* the key let go: the envelopes' 4th stage */
 void fm_voice_pitch(fm_voice_t *v, float ratio);        /* pitch bend: ratio-mode operators only */
+/* The voice's patch has been edited while it sounds: work out its frequencies, levels and where its
+ * envelopes are heading again, carrying on from where they are (step 6, the editor). */
+void fm_voice_refresh(fm_voice_t *v);
 
 /* The LFO, shared by all the voices. fm_lfo_patch takes its settings (speed, delay, wave, depths,
  * key sync) from the patch now chosen; fm_lfo_block moves it on by one block, before the voices

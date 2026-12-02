@@ -171,6 +171,43 @@ int main(void)
         CHECK(synth_limiting() > 0.999f);
     }
 
+    /* live editing (step 6): a held note follows the patch as it's edited */
+    {
+        uint8_t init[FM_VOICE_SIZE];
+        fm_init_voice(init);
+        synth_init(48000);
+        while (!synth_set_patch(init)) run(1);
+        msg(0, 0xB0, 7, 127);
+        on(69, 100);
+        run(100);
+        float before = run(50);
+        CHECK(synth_edit(fm_op_offset(1, FM_OP_FC), 2));       /* operator 1 an octave up */
+        run(2);
+        double f = 0;
+        {   /* the pitch, from zero crossings over 0.5 s */
+            static float Lb[64], Rb[64];
+            int z = 0, first = -1, last = -1, n = 0;
+            float prev = 0;
+            for (int b = 0; b < 375; b++) {
+                synth_render(Lb, Rb, 64);
+                for (int i = 0; i < 64; i++, n++) { if (prev < 0 && Lb[i] >= 0) { z++; if (first < 0) first = n; last = n; } prev = Lb[i]; }
+            }
+            f = (double)(z - 1) * 48000 / (last - first);
+        }
+        printf("held A4, operator 1 edited to coarse 2: %.1f Hz\n", f);
+        CHECK(fabs(f - 880) < 1);
+        CHECK(synth_edit(fm_op_offset(1, FM_OP_OL), 75));     /* 24 x 0.75 = 18 dB down */
+        run(20);
+        float after = run(50);
+        printf("output level 99 -> 75: %.1f dB\n", 20 * log10(after / before));
+        CHECK(fabs(20 * log10(after / before) + 18) < 0.5);
+        CHECK(synth_edit(fm_op_offset(1, FM_OP_L3), 0));      /* the sustain level: the held note dies away */
+        run(400);
+        CHECK(run(10) < 1e-3f);
+        off(69);
+        run(100);
+    }
+
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

@@ -38,3 +38,11 @@ const char *bank_name(int i);                       /* "Built-in", or the file's
 const char *bank_path(int i);                       /* the file's path on the card, "" for the built-in */
 int bank_find(const char *path);                    /* by path; -1 if it's not there now */
 bool bank_load(int i, bank_t *out);                 /* false: out->problem says why */
+
+/* The user bank (step 6, the editor): a normal 32-voice .syx file, so it opens elsewhere too. */
+#define BANK_USER_PATH "sienna/User.syx"
+/* Read the bank at a path (from the top of the card). False, with out->problem, if it can't be read. */
+bool bank_read_path(const char *path, bank_t *out);
+/* Put one voice into slot 0..31 of the bank at path, keeping the rest. A missing file starts as 32
+ * INIT VOICEs. Written to a new file first, then swapped in, so a failed write leaves the old one. */
+bool bank_save_voice(const char *path, int slot, const uint8_t *voice, char *msg, int cap);
