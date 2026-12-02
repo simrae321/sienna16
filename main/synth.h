@@ -34,3 +34,6 @@ void synth_set_master(int v);                           /* 0..127; any task */
 int synth_master(void);
 void synth_render(float *left, float *right, int frames);   /* frames: a multiple of FM_BLOCK */
 int synth_active_voices(void);                          /* sounding now, for the screen */
+/* The limiter's lowest gain since last asked (1: not limiting), for the screen. The mix is held
+ * one block (1.3 ms) for the limiter to look ahead. */
+float synth_limiting(void);

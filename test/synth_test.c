@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
+#include "fm.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -117,6 +118,58 @@ int main(void)
     on(64, 0);
     run(800);
     CHECK(synth_active_voices() == 0);
+
+    /* the limiter: 16 notes of six full carriers each (about 6 times full scale) never go over
+     * -1 dB; it settles to a steady gain while they're held; and a quiet note is untouched */
+    {
+        static uint8_t loud[FM_VOICE_SIZE];
+        fm_init_voice(loud);
+        loud[FM_ALG] = 31;                                  /* algorithm 32: all six carriers */
+        for (int op = 1; op <= 6; op++) loud[fm_op_offset(op, FM_OP_OL)] = 99;
+        while (!synth_set_patch(loud)) run(1);
+        msg(0, 0xB0, 7, 127);
+        for (int k = 0; k < 16; k++) on(48 + 2 * k, 127);
+        float pk = run(750);
+        synth_limiting();                                   /* (the notes starting together: lowest of all) */
+        run(375);
+        float g1 = synth_limiting();
+        run(375);
+        float g2 = synth_limiting();
+        printf("limiter: 16 loud notes peak %.3f (ceiling 0.890), gain %.3f then %.3f (%.1f dB)\n", pk, g1, g2, 20 * log10(g2));
+        CHECK(pk <= 0.8901f && g2 < 0.5f && fabsf(g2 - g1) < 0.05f);
+        msg(0, 0xB0, 123, 0);
+        run(800);
+        CHECK(synth_active_voices() == 0);
+        run(750);                                           /* and back up: the gain recovers */
+        synth_limiting();
+        run(10);
+        CHECK(synth_limiting() > 0.99f);
+    }
+    {   /* a quiet note comes through exactly as the voice made it, one block later */
+        uint8_t init[FM_VOICE_SIZE];
+        fm_init_voice(init);
+        synth_init(48000);
+        while (!synth_set_patch(init)) run(1);
+        run(2);
+        msg(0, 0xB0, 7, 127);
+        run(400);                                           /* the volume settled at 127: gain 1 */
+        on(69, 100);
+        fm_voice_t v;                                       /* the same note, made directly */
+        memset(&v, 0, sizeof(v));
+        fm_voice_on(&v, init, 69, 100);
+        float worst = 0;
+        static float made[64 * 101];
+        memset(made, 0, sizeof(made));
+        for (int b = 0; b < 2 * 101; b++) fm_voice_render(&v, made + b * 32);
+        for (int b = 0; b < 101; b++) {
+            synth_render(L, R, 64);
+            if (b == 0) continue;                           /* the first block heard is the one before the note */
+            for (int i = 0; i < 64; i++) { float d = fabsf(L[i] - made[(b - 1) * 64 + i]); if (d > worst) worst = d; }
+        }
+        printf("a quiet note through the limiter: differs by at most %.2g\n", worst);
+        CHECK(worst < 1e-6f);
+        CHECK(synth_limiting() > 0.999f);
+    }
 
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;

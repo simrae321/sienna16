@@ -33,6 +33,15 @@ static volatile int s_master = 100;
 static float s_gain, s_gain_to;                         /* the master volume, smoothed */
 static uint32_t s_clock;
 static volatile int s_active;
+static float s_rate = 48000.0f;
+
+/* the limiter (see limit() below) */
+#define LIM_CEILING 0.89f                               /* -1 dB */
+#define LIM_MAX_BLOCK 256
+static float s_lim_buf[LIM_MAX_BLOCK];                  /* the block heard next: one block behind */
+static float s_lim_need = 1.0f;                         /* the most gain that block can have */
+static float s_lim_gain = 1.0f;                         /* the gain at the end of the last block heard */
+static float s_lim_least = 1.0f;                        /* the lowest gain since the screen last asked */
 
 static float master_gain(int v)
 {
@@ -43,6 +52,7 @@ static float master_gain(int v)
 void synth_init(float fs)
 {
     fm_init(fs);
+    s_rate = fs;
     memset(s_v, 0, sizeof(s_v));
     s_qw = s_qr = 0;
     fm_init_voice(s_slot[0]);
@@ -54,6 +64,8 @@ void synth_init(float fs)
     s_gain = s_gain_to = master_gain(s_master);
     s_clock = 0;
     s_active = 0;
+    memset(s_lim_buf, 0, sizeof(s_lim_buf));
+    s_lim_need = s_lim_gain = s_lim_least = 1.0f;
 }
 
 void synth_midi(const midi_msg_t *m)
@@ -166,13 +178,37 @@ static void handle(const midi_msg_t *m)
     }
 }
 
-/* above 0.8, curve gently towards 1.0 rather than clip */
-static inline float soft_limit(float x)
+/* The limiter. Sixteen voices of a patch with several loud carriers can add up to several times
+ * full scale, so the mix goes through a limiter that looks one block (1.3 ms) ahead: the gain is
+ * brought down smoothly before a loud block is heard, so no sample goes over the ceiling and the
+ * waveform is never bent, then it comes back up over about 150 ms. Anything below the ceiling
+ * passes untouched. */
+
+static void limit(float *x, int n)
 {
-    float a = fabsf(x);
-    if (a <= 0.8f) return x;
-    float y = 0.8f + 0.2f * tanhf((a - 0.8f) * 5.0f);
-    return x < 0 ? -y : y;
+    float pk = 0.0f;                                    /* the block just made: how loud? */
+    for (int i = 0; i < n; i++) { float a = fabsf(x[i]); if (a > pk) pk = a; }
+    const float need_next = pk > LIM_CEILING ? LIM_CEILING / pk : 1.0f;
+    /* the block to be heard now is the one made last time */
+    float end = s_lim_gain + (1.0f - s_lim_gain) * (1.0f - expf(-(float)n / (0.15f * s_rate)));
+    if (end > s_lim_need) end = s_lim_need;             /* never more than this block allows ... */
+    if (end > need_next) end = need_next;               /* ... and already down for the next one */
+    const float g0 = s_lim_gain, dg = (end - g0) / (float)n;
+    for (int i = 0; i < n; i++) {
+        float y = s_lim_buf[i] * (g0 + dg * (float)(i + 1));
+        s_lim_buf[i] = x[i];
+        x[i] = y;
+    }
+    s_lim_gain = end;
+    s_lim_need = need_next;
+    if (end < s_lim_least) s_lim_least = end;
+}
+
+float synth_limiting(void)
+{
+    float g = s_lim_least;
+    s_lim_least = s_lim_gain;
+    return g;
 }
 
 void synth_render(float *L, float *R, int n)
@@ -193,9 +229,10 @@ void synth_render(float *L, float *R, int n)
     for (int i = 0; i < SYNTH_VOICES; i++) active += s_v[i].fm.active;
     for (int i = 0; i < n; i++) {
         s_gain += (s_gain_to - s_gain) * 0.002f;        /* about 10 ms */
-        L[i] = soft_limit(L[i] * s_gain);
-        R[i] = L[i];
+        L[i] *= s_gain;
     }
+    limit(L, n > LIM_MAX_BLOCK ? LIM_MAX_BLOCK : n);
+    memcpy(R, L, sizeof(float) * (size_t)n);
     s_active = active;
     s_clock += (uint32_t)n;
 }
