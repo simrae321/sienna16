@@ -24,16 +24,23 @@
 
 #define PATH_LEN 192
 #define FILE_MAX (64 * 1024)                    /* a bank is 4104 bytes; read no more than this */
+#define VOICE_FILE_MAX 1024                     /* a single voice is 163 bytes: anything this small is one */
+#define FOLDER_MAX 1024                         /* single voices read from one folder */
 
+/* A bank is either a .syx file holding a bank, or the single-voice .syx files in one folder, 32 at a
+ * time: a folder of more than 32 makes "Organ (1)", "Organ (2)" and so on. */
 typedef struct {
-    char path[PATH_LEN];                        /* from the top of the card, e.g. "sienna/brass/ROM2A.syx" */
-    char name[64];                              /* shown: "brass/ROM2A" */
+    char path[PATH_LEN];                        /* a file, "sienna/brass/ROM2A.syx"; or a folder and part, "sienna/Organ" + "/\*0" */
+    char name[64];                              /* shown: "brass/ROM2A", or "Organ" */
+    bool folder;
+    uint8_t part;                               /* a folder's: voices from part * 32 */
 } entry_t;
 
 static entry_t *s_files;
 static int s_n;
 static uint8_t *s_buf;
 static bool s_mounted;
+static char (*s_names)[PATH_LEN];               /* a folder's single-voice files, while one is read */
 
 static bool is_syx(const char *n)
 {
@@ -45,12 +52,39 @@ static void add(const char *dir, const char *file)
 {
     if (s_n >= BANK_MAX_FILES) return;
     entry_t *e = &s_files[s_n];
+    e->folder = false;
+    e->part = 0;
     int l = snprintf(e->path, PATH_LEN, "%s%s%s", dir, dir[0] ? "/" : "", file);
     if (l <= 0 || l >= PATH_LEN) return;        /* too long a path: leave it out */
     const char *shown = e->path;
     if (!strncmp(shown, "sienna/", 7)) shown += 7;
     snprintf(e->name, sizeof(e->name), "%.*s", (int)(strlen(shown) - 4), shown);
     s_n++;
+}
+
+static bool is_single(const char *dir, const char *file)
+{
+    char full[PATH_LEN + 16];
+    struct stat st;
+    snprintf(full, sizeof(full), "%s/%s%s%s", SD_ROOT, dir, dir[0] ? "/" : "", file);
+    return stat(full, &st) == 0 && st.st_size < VOICE_FILE_MAX;
+}
+
+/* a folder's single voices, as banks of 32: named after the folder */
+static void add_folder(const char *dir, int voices)
+{
+    const char *base = strrchr(dir, '/');
+    base = !dir[0] ? "Card" : !strcmp(dir, "sienna") ? "Single voices" : base ? base + 1 : dir;
+    const int parts = (voices + SYX_BANK_VOICES - 1) / SYX_BANK_VOICES;
+    for (int p = 0; p < parts && p < 256 && s_n < BANK_MAX_FILES; p++) {
+        entry_t *e = &s_files[s_n];
+        if (snprintf(e->path, PATH_LEN, "%s/*%d", dir, p) >= PATH_LEN) return;
+        if (parts > 1) snprintf(e->name, sizeof(e->name), "%s (%d)", base, p + 1);
+        else snprintf(e->name, sizeof(e->name), "%s", base);
+        e->folder = true;
+        e->part = (uint8_t)p;
+        s_n++;
+    }
 }
 
 /* the .syx files in dir (relative to the top of the card); and, if deeper, those in its folders */
@@ -61,6 +95,7 @@ static void scan_dir(const char *dir, bool deeper)
     DIR *d = opendir(full);
     if (!d) return;
     struct dirent *e;
+    int singles = 0;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         if (e->d_type == DT_DIR) {
@@ -68,9 +103,13 @@ static void scan_dir(const char *dir, bool deeper)
                 char sub[PATH_LEN];
                 if (snprintf(sub, sizeof(sub), "%s/%s", dir, e->d_name) < PATH_LEN) scan_dir(sub, false);
             }
-        } else if (is_syx(e->d_name)) add(dir, e->d_name);
+        } else if (is_syx(e->d_name)) {
+            if (is_single(dir, e->d_name)) singles++;
+            else add(dir, e->d_name);
+        }
     }
     closedir(d);
+    if (singles) add_folder(dir, singles);
 }
 
 static int by_name(const void *a, const void *b)
@@ -95,8 +134,9 @@ int bank_scan(char *msg, int cap)
 {
     if (!s_files) s_files = BIG_ALLOC(sizeof(entry_t) * BANK_MAX_FILES);
     if (!s_buf) s_buf = BIG_ALLOC(FILE_MAX);
+    if (!s_names) s_names = BIG_ALLOC(sizeof(*s_names) * FOLDER_MAX);
     s_n = 0;
-    if (!s_files || !s_buf) { snprintf(msg, (size_t)cap, "Out of memory"); return 0; }
+    if (!s_files || !s_buf || !s_names) { snprintf(msg, (size_t)cap, "Out of memory"); return 0; }
     unmount();                                  /* a fresh look: the card may have been changed */
     if (!mount(msg, cap)) return 0;
     scan_dir("", false);
@@ -117,15 +157,61 @@ int bank_find(const char *path)
     return -1;
 }
 
+static int by_path(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
+
 static long read_file(const char *path)
 {
-    char full[PATH_LEN + 16];
+    char full[PATH_LEN * 2 + 16];
     snprintf(full, sizeof(full), "%s/%s", SD_ROOT, path);
     FILE *f = fopen(full, "rb");
     if (!f) return -1;
     long n = (long)fread(s_buf, 1, FILE_MAX, f);
     fclose(f);
     return n;
+}
+
+/* A folder's single voices, part p: its .syx files of a single voice, sorted by name, from p * 32. */
+static int list_singles(const char *dir)
+{
+    char full[PATH_LEN + 16];
+    snprintf(full, sizeof(full), "%s%s%s", SD_ROOT, dir[0] ? "/" : "", dir);
+    DIR *d = opendir(full);
+    if (!d) return -1;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < FOLDER_MAX)
+        if (e->d_type != DT_DIR && is_syx(e->d_name) && is_single(dir, e->d_name))
+            snprintf(s_names[n++], PATH_LEN, "%s", e->d_name);
+    closedir(d);
+    qsort(s_names, (size_t)n, sizeof(*s_names), by_path);
+    return n;
+}
+
+static bool load_folder(const entry_t *en, bank_t *b)
+{
+    char dir[PATH_LEN], msg[48];
+    snprintf(dir, sizeof(dir), "%.*s", (int)(strrchr(en->path, '/') - en->path), en->path);
+    int n = mount(msg, sizeof(msg)) ? list_singles(dir) : -1;
+    if (n < 0) {                                /* once more, with the card mounted afresh */
+        unmount();
+        n = mount(msg, sizeof(msg)) ? list_singles(dir) : -1;
+    }
+    if (n < 0) { snprintf(b->problem, sizeof(b->problem), "Couldn't read the folder"); return false; }
+    int bad = 0;
+    for (int k = en->part * SYX_BANK_VOICES; k < n && b->voices < SYX_BANK_VOICES; k++) {
+        char path[PATH_LEN * 2];
+        snprintf(path, sizeof(path), "%s%s%s", dir, dir[0] ? "/" : "", s_names[k]);
+        long len = read_file(path);
+        syx_result_t r = len > 0 ? syx_parse(s_buf, (size_t)len, &b->voice[b->voices], 1) : (syx_result_t){ 0 };
+        if (r.voices == 1) b->voices++;
+        else bad++;
+    }
+    b->info.kind = SYX_BANK;
+    b->info.voices = b->voices;
+    b->info.checksum_ok = true;
+    if (!b->voices) { snprintf(b->problem, sizeof(b->problem), "No voices could be read"); return false; }
+    if (bad) snprintf(b->problem, sizeof(b->problem), "%d file%s couldn't be read", bad, bad == 1 ? "" : "s");
+    return true;
 }
 
 bool bank_load(int i, bank_t *b)
@@ -140,7 +226,9 @@ bool bank_load(int i, bank_t *b)
         b->info.checksum_ok = true;
         return true;
     }
-    const char *path = s_files[i - 1].path;
+    const entry_t *en = &s_files[i - 1];
+    if (en->folder) return load_folder(en, b);
+    const char *path = en->path;
     char msg[48];
     long n = mount(msg, sizeof(msg)) ? read_file(path) : -1;
     if (n < 0) {                                /* once more, with the card mounted afresh */

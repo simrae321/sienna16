@@ -468,7 +468,7 @@ static void show_card(bool found, const char *msg)
     int n = bank_count() - 1;
     if (!found) snprintf(b, sizeof(b), "Put in a FAT card, then Check");
     else if (!n) snprintf(b, sizeof(b), "No .syx banks on it yet");
-    else snprintf(b, sizeof(b), "%d .syx bank%s found", n, n == 1 ? "" : "s");
+    else snprintf(b, sizeof(b), "%d bank%s found", n, n == 1 ? "" : "s");
     lv_label_set_text(s_sd2, b);
 }
 
@@ -560,7 +560,7 @@ static void browser_open(lv_event_t *e)
     lv_obj_set_style_text_letter_space(t, 2, 0);
     char b[64];
     const int n = bank_count();
-    snprintf(b, sizeof(b), "%d on the card, and the built-in sounds", n - 1);
+    snprintf(b, sizeof(b), "%d bank%s on the card, and the built-in sounds", n - 1, n - 1 == 1 ? "" : "s");
     text(s_browser, 280, 24, &lv_font_montserrat_16, C_DIM, b);
     button(s_browser, 1024 - 12 - 120, 10, 120, 44, "Done", browser_close, NULL);
 

@@ -24,7 +24,9 @@ come.
   on an Arturia KeyLab Essential mk3 (or CC 7 on any keyboard) is the volume.
 - **A microSD card** (optional, FAT-formatted), for patch banks. Put `.syx` files at the top of the
   card, in a folder called `sienna`, or in folders inside `sienna` (one level down). Standard 32-voice
-  DX7 banks, single-voice dumps and bare 4096-byte banks are all read. The last bank and voice
+  DX7 banks, single-voice dumps and bare 4096-byte banks are all read. A file holding a bank is a
+  bank; the single-voice files in a folder make one bank together, named after the folder (32 voices
+  to a bank, so a bigger folder makes "Organ (1)", "Organ (2)" and so on). The last bank and voice
   chosen come back at start-up.
 - **Sound out:**
   - the board's own codec and speaker connector (mono); and
