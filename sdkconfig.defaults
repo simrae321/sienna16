@@ -39,7 +39,7 @@ CONFIG_LV_USE_CUSTOM_MALLOC=y
 CONFIG_LV_USE_CLIB_STRING=y
 CONFIG_LV_USE_CLIB_SPRINTF=y
 CONFIG_LV_DEF_REFR_PERIOD=15
-# step 27c: LVGL draws in its own task, no draw threads. With FreeRTOS draw threads the screen
+# LVGL draws in its own task, no draw threads. With FreeRTOS draw threads the screen
 # task could wait forever for a "drawing done" signal (seen after many random patches).
 CONFIG_LV_OS_NONE=y
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1
@@ -48,3 +48,9 @@ CONFIG_LV_FONT_MONTSERRAT_16=y
 CONFIG_LV_FONT_MONTSERRAT_22=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_USE_FONT_COMPRESSED=y
+
+# The microSD card: long file names (off by default in ESP-IDF 5.5, on in 6.1), and FAT's buffers
+# taken only while a file is open (as 6.1 does)
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_USE_DYN_BUFFERS=y

@@ -6,8 +6,6 @@
 #include "ui.h"
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
-#include <dirent.h>
 #include <math.h>
 #include <stdint.h>
 #include "lvgl.h"
@@ -18,10 +16,14 @@
 #include "sd.h"
 #include "fm.h"
 #include "patches.h"
+#include "bank.h"
+#include "syx.h"
+#include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #define APP_VERSION() (esp_app_get_description()->version)
@@ -265,39 +267,6 @@ static void build_keyboard(lv_obj_t *scr, int x, int y0, int w, int h)
 /* ------------------------------------------------------------ the microSD card */
 static lv_obj_t *s_sd1, *s_sd2;
 
-static int count_syx(const char *dir)
-{
-    DIR *d = opendir(dir);
-    if (!d) return 0;
-    int n = 0;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        size_t l = strlen(e->d_name);
-        if (l > 4 && !strcasecmp(e->d_name + l - 4, ".syx") && e->d_name[0] != '.') n++;
-    }
-    closedir(d);
-    return n;
-}
-
-static void check_card(lv_event_t *e)
-{
-    (void)e;
-    char msg[64], b[96];
-    if (!sd_mount(msg, sizeof(msg))) {
-        lv_label_set_text(s_sd1, msg);
-        lv_obj_set_style_text_color(s_sd1, lv_color_hex(C_ACCENT), 0);
-        lv_label_set_text(s_sd2, "Put in a FAT card, then Check");
-        return;
-    }
-    int top = count_syx(SD_ROOT), ours = count_syx(SD_DIR);
-    sd_unmount();
-    lv_label_set_text(s_sd1, "Card found");
-    lv_obj_set_style_text_color(s_sd1, lv_color_hex(C_OK), 0);
-    if (top + ours == 0) snprintf(b, sizeof(b), "No .syx banks on it yet");
-    else snprintf(b, sizeof(b), "%d .syx bank%s found", top + ours, top + ours == 1 ? "" : "s");
-    lv_label_set_text(s_sd2, b);
-}
-
 /* ------------------------------------------------------------ the name, at start-up */
 static lv_obj_t *s_splash;
 static void splash_gone(lv_timer_t *t)
@@ -345,11 +314,67 @@ static void build_splash(void)
     lv_timer_set_repeat_count(t, 1);
 }
 
-/* ------------------------------------------------------------ the patch (step 2) */
-static int s_patch = 0;                         /* the built-in sound chosen */
+/* ------------------------------------------------------------ the patch: a voice from a bank (steps 2 and 3)
+ * s_bank / s_patch: the bank (0 = built-in, then the card's .syx files) and the voice in it that's
+ * playing. The browser looks at another bank (s_view) without changing the sound until a voice in
+ * it is tapped. The choice is kept in NVS a few seconds after it last changes, and comes back at
+ * start-up. */
+static bank_t *s_cur, *s_viewed;                /* in PSRAM: about 5 KB each */
+static int s_bank, s_patch, s_view = -1;
 static uint8_t s_voice[FM_VOICE_SIZE];
 static bool s_voice_waiting;                    /* chosen, but not yet taken by the synth */
-static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_op_role[FM_OPS], *s_op_freq[FM_OPS], *s_op_lvl[FM_OPS], *s_op_box[FM_OPS];
+static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname, *s_op_role[FM_OPS], *s_op_freq[FM_OPS], *s_op_lvl[FM_OPS], *s_op_box[FM_OPS];
+static lv_timer_t *s_save_timer;
+
+static void *ps_alloc(size_t n)
+{
+#ifdef ESP_PLATFORM
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+#else
+    void *p = malloc(n);
+#endif
+    if (p) memset(p, 0, n);
+    return p;
+}
+
+#ifdef ESP_PLATFORM
+#define NVS_NS "sienna"
+static void save_choice(lv_timer_t *t)
+{
+    (void)t;
+    s_save_timer = NULL;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_str(h, "bank", bank_path(s_bank));
+    nvs_set_u8(h, "voice", (uint8_t)s_patch);
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void load_choice(char *path, size_t cap, int *voice)
+{
+    nvs_handle_t h;
+    path[0] = 0;
+    *voice = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = cap;
+    if (nvs_get_str(h, "bank", path, &n) != ESP_OK) path[0] = 0;
+    uint8_t v;
+    if (nvs_get_u8(h, "voice", &v) == ESP_OK) *voice = v;
+    nvs_close(h);
+}
+#else
+static void save_choice(lv_timer_t *t) { (void)t; s_save_timer = NULL; }
+static void load_choice(char *path, size_t cap, int *voice) { (void)cap; path[0] = 0; *voice = 0; }
+#endif
+
+static void save_later(void)
+{
+    if (s_save_timer) lv_timer_reset(s_save_timer);
+    else {
+        s_save_timer = lv_timer_create(save_choice, 3000, NULL);
+        lv_timer_set_repeat_count(s_save_timer, 1);
+    }
+}
 
 static void op_freq_text(const uint8_t *v, int op, char *b, size_t cap)
 {
@@ -371,12 +396,14 @@ static void show_patch(void)
     char b[48];
     fm_patch_name(s_voice, b, sizeof(b));
     lv_label_set_text(s_pname, b[0] ? b : "(no name)");
-    snprintf(b, sizeof(b), "%d / %d", s_patch + 1, patches_count());
+    if (s_cur->problem[0] && s_cur->info.kind == SYX_BANK) snprintf(b, sizeof(b), "%d / %d    %s", s_patch + 1, s_cur->voices, "checksum off");
+    else snprintf(b, sizeof(b), "%d / %d", s_patch + 1, s_cur->voices);
     lv_label_set_text(s_pnum, b);
+    lv_label_set_text(s_bname, bank_name(s_bank));
     const int alg = s_voice[FM_ALG] & 31;
     int c = 0;
     for (int op = 1; op <= FM_OPS; op++) c += fm_alg_carrier(alg, op);
-    snprintf(b, sizeof(b), "Algorithm %d    Feedback %d    %d carrier%s", alg + 1, s_voice[FM_FB] & 7, c, c == 1 ? "" : "s");
+    snprintf(b, sizeof(b), "Algorithm %d   Feedback %d   %d carrier%s", alg + 1, s_voice[FM_FB] & 7, c, c == 1 ? "" : "s");
     lv_label_set_text(s_palg, b);
     for (int op = 1; op <= FM_OPS; op++) {
         const bool car = fm_alg_carrier(alg, op);
@@ -399,31 +426,206 @@ static void show_patch(void)
     }
 }
 
-static void choose_patch(int i)
+static void choose_voice(int i)
 {
-    const int n = patches_count();
+    const int n = s_cur->voices > 0 ? s_cur->voices : 1;
     s_patch = ((i % n) + n) % n;
-    patches_get(s_patch, s_voice);
+    memcpy(s_voice, s_cur->voice[s_patch], FM_VOICE_SIZE);
     s_voice_waiting = !synth_set_patch(s_voice);
     show_patch();
+    save_later();
 }
 
-static void step_patch(lv_event_t *e) { choose_patch(s_patch + (int)(intptr_t)lv_event_get_user_data(e)); }
+/* Make bank i the one playing, with voice v. False (and nothing changed) if it can't be read. */
+static bool set_bank(int i, int v)
+{
+    if (i == s_view && s_viewed->voices) memcpy(s_cur, s_viewed, sizeof(bank_t));   /* already read */
+    else if (!bank_load(i, s_cur) || !s_cur->voices) {
+        bank_load(s_bank, s_cur);               /* put back the one that was playing */
+        return false;
+    }
+    s_bank = i;
+    choose_voice(v);
+    return true;
+}
+
+static void step_patch(lv_event_t *e) { choose_voice(s_patch + (int)(intptr_t)lv_event_get_user_data(e)); }
+
+/* the next bank that can be read, that way */
+static void step_bank(lv_event_t *e)
+{
+    const int d = (int)(intptr_t)lv_event_get_user_data(e), n = bank_count();
+    for (int k = 1; k < n; k++)
+        if (set_bank(((s_bank + d * k) % n + n) % n, 0)) return;
+}
+
+/* the card: look again, and keep to the bank playing if it's still there */
+static void show_card(bool found, const char *msg)
+{
+    char b[64];
+    lv_label_set_text(s_sd1, found ? "Card found" : msg);
+    lv_obj_set_style_text_color(s_sd1, lv_color_hex(found ? C_OK : C_ACCENT), 0);
+    int n = bank_count() - 1;
+    if (!found) snprintf(b, sizeof(b), "Put in a FAT card, then Check");
+    else if (!n) snprintf(b, sizeof(b), "No .syx banks on it yet");
+    else snprintf(b, sizeof(b), "%d .syx bank%s found", n, n == 1 ? "" : "s");
+    lv_label_set_text(s_sd2, b);
+}
+
+static void check_card(lv_event_t *e)
+{
+    (void)e;
+    char path[200], msg[64];
+    snprintf(path, sizeof(path), "%s", bank_path(s_bank));
+    bool found = bank_scan(msg, sizeof(msg)) > 0 || strcmp(msg, "0 banks") == 0;
+    show_card(found, msg);
+    s_view = -1;
+    int i = bank_find(path);
+    if (i != s_bank && !set_bank(i < 0 ? 0 : i, i < 0 ? 0 : s_patch)) set_bank(0, 0);
+    else if (i == s_bank) show_patch();
+}
+
+/* ------------------------------------------------------------ the bank browser (step 3)
+ * Full screen: the banks down the left, the chosen bank's voices on the right. Tapping a bank shows
+ * its voices; tapping a voice plays it (and makes that bank the one playing). The keyboard plays
+ * all the while, so voices can be tried one after another. */
+#define GRID_COLS 4
+static lv_obj_t *s_browser, *s_blist, *s_vhead, *s_vbtn[SYX_BANK_VOICES], **s_bbtn;
+
+static void style_pick(lv_obj_t *b, bool picked)
+{
+    lv_obj_set_style_bg_color(b, lv_color_hex(picked ? C_ACCENT : C_KEY), 0);
+    lv_obj_set_style_text_color(b, lv_color_hex(picked ? 0x101418 : C_TEXT), 0);
+}
+
+static void browser_show(void)
+{
+    char b[96];
+    const int n = bank_count();
+    for (int i = 0; i < n && s_bbtn; i++) style_pick(s_bbtn[i], i == s_view);
+    const bool ok = s_viewed->voices > 0;
+    if (!ok) snprintf(b, sizeof(b), "%s:  %s", bank_name(s_view), s_viewed->problem);
+    else if (s_viewed->problem[0]) snprintf(b, sizeof(b), "%s  (%d voice%s; %s)", bank_name(s_view), s_viewed->voices, s_viewed->voices == 1 ? "" : "s", s_viewed->problem);
+    else snprintf(b, sizeof(b), "%s  (%d voice%s)", bank_name(s_view), s_viewed->voices, s_viewed->voices == 1 ? "" : "s");
+    lv_label_set_text(s_vhead, b);
+    lv_obj_set_style_text_color(s_vhead, lv_color_hex(ok ? C_TEXT : C_ACCENT), 0);
+    for (int k = 0; k < SYX_BANK_VOICES; k++) {
+        if (k >= s_viewed->voices) { lv_obj_add_flag(s_vbtn[k], LV_OBJ_FLAG_HIDDEN); continue; }
+        lv_obj_remove_flag(s_vbtn[k], LV_OBJ_FLAG_HIDDEN);
+        char nm[16];
+        fm_patch_name(s_viewed->voice[k], nm, sizeof(nm));
+        snprintf(b, sizeof(b), "%2d  %s", k + 1, nm);
+        lv_label_set_text(lv_obj_get_child(s_vbtn[k], 0), b);
+        style_pick(s_vbtn[k], s_view == s_bank && k == s_patch);
+    }
+}
+
+static void view_bank(int i)
+{
+    s_view = i;
+    bank_load(i, s_viewed);
+    browser_show();
+}
+
+static void bank_tap(lv_event_t *e) { view_bank((int)(intptr_t)lv_event_get_user_data(e)); }
+
+static void voice_tap(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_view != s_bank) {
+        memcpy(s_cur, s_viewed, sizeof(bank_t));
+        s_bank = s_view;
+    }
+    choose_voice(k);
+    browser_show();
+}
+
+static void browser_close(lv_event_t *e)
+{
+    (void)e;
+    if (!s_browser) return;
+    lv_obj_delete(s_browser);
+    s_browser = NULL;
+    free(s_bbtn);
+    s_bbtn = NULL;
+}
+
+static void browser_open(lv_event_t *e)
+{
+    (void)e;
+    if (s_browser) return;
+    s_browser = box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    lv_obj_add_flag(s_browser, LV_OBJ_FLAG_CLICKABLE);      /* nothing underneath is touched */
+    lv_obj_t *t = text(s_browser, 16, 16, &lv_font_montserrat_28, C_ACCENT, "PATCH BANKS");
+    lv_obj_set_style_text_letter_space(t, 2, 0);
+    char b[64];
+    const int n = bank_count();
+    snprintf(b, sizeof(b), "%d on the card, and the built-in sounds", n - 1);
+    text(s_browser, 280, 24, &lv_font_montserrat_16, C_DIM, b);
+    button(s_browser, 1024 - 12 - 120, 10, 120, 44, "Done", browser_close, NULL);
+
+    s_blist = lv_obj_create(s_browser);                     /* the banks: a scrolling column */
+    lv_obj_remove_style_all(s_blist);
+    lv_obj_set_pos(s_blist, 12, 66);
+    lv_obj_set_size(s_blist, 330, 600 - 66 - 12);
+    lv_obj_set_flex_flow(s_blist, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_blist, 6, 0);
+    lv_obj_set_style_pad_right(s_blist, 10, 0);
+    lv_obj_set_scrollbar_mode(s_blist, LV_SCROLLBAR_MODE_ACTIVE);
+    s_bbtn = calloc((size_t)n, sizeof(lv_obj_t *));
+    for (int i = 0; i < n && s_bbtn; i++) {
+        lv_obj_t *bt = button(s_blist, 0, 0, 316, 46, "", bank_tap, (void *)(intptr_t)i);
+        lv_obj_t *l = lv_obj_get_child(bt, 0);
+        lv_label_set_text(l, bank_name(i));
+        lv_obj_set_width(l, 290);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+        s_bbtn[i] = bt;
+    }
+
+    const int gx = 356, gy = 100, gw = 1024 - 12 - gx;      /* the voices: 4 across, 8 down */
+    s_vhead = text(s_browser, gx, 70, &lv_font_montserrat_16, C_TEXT, "");
+    lv_obj_set_width(s_vhead, gw);
+    lv_label_set_long_mode(s_vhead, LV_LABEL_LONG_DOT);
+    const int cw = (gw - (GRID_COLS - 1) * 8) / GRID_COLS, ch = (600 - gy - 12 - 7 * 6) / 8;
+    for (int k = 0; k < SYX_BANK_VOICES; k++) {
+        int c = k / 8, r = k % 8;                           /* down the columns, as the DX7 numbers them */
+        lv_obj_t *bt = button(s_browser, gx + c * (cw + 8), gy + r * (ch + 6), cw, ch, "", voice_tap, (void *)(intptr_t)k);
+        lv_obj_t *l = lv_obj_get_child(bt, 0);
+        lv_obj_set_width(l, cw - 16);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+        s_vbtn[k] = bt;
+    }
+    view_bank(s_bank);
+    lv_obj_update_layout(s_blist);                      /* so the list knows where its buttons are */
+    if (s_bbtn) lv_obj_scroll_to_view(s_bbtn[s_bank], LV_ANIM_OFF);
+}
 
 static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 {
     lv_obj_t *p = box(scr, x, y, w, h, C_PANEL);
     lv_obj_set_style_radius(p, 10, 0);
-    text(p, 16, 12, &lv_font_montserrat_12, C_DIM, "PATCH");
+    text(p, 16, 12, &lv_font_montserrat_12, C_DIM, "VOICE");
     lv_obj_t *bt = button(p, 16, 34, 56, 52, LV_SYMBOL_LEFT, step_patch, (void *)(intptr_t)-1);
     lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
     s_pname = text(p, 88, 34, &lv_font_montserrat_28, C_ACCENT, "");
     lv_obj_set_width(s_pname, 260);
     lv_label_set_long_mode(s_pname, LV_LABEL_LONG_DOT);
     s_pnum = text(p, 88, 68, &lv_font_montserrat_16, C_DIM, "");
+    lv_obj_set_width(s_pnum, 260);
+    lv_label_set_long_mode(s_pnum, LV_LABEL_LONG_CLIP);
     bt = button(p, 356, 34, 56, 52, LV_SYMBOL_RIGHT, step_patch, (void *)(intptr_t)1);
     lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
-    s_palg = text(p, 440, 48, &lv_font_montserrat_22, C_TEXT, "");
+    /* the bank: its name, the steppers and the browser */
+    text(p, 440, 12, &lv_font_montserrat_12, C_DIM, "BANK");
+    s_bname = text(p, 440, 30, &lv_font_montserrat_22, C_TEXT, "");
+    lv_obj_set_width(s_bname, 300);
+    lv_label_set_long_mode(s_bname, LV_LABEL_LONG_DOT);
+    s_palg = text(p, 440, 64, &lv_font_montserrat_16, C_DIM, "");
+    bt = button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 30, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
+    bt = button(p, w - 16 - 120 - 8 - 52, 30, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
+    button(p, w - 16 - 120, 30, 120, 50, "Browse", browser_open, NULL);
     /* the operators, 6 on the left as in the DX7's diagrams: what each does, its frequency, its level */
     const int ow = (w - 32 - 5 * 8) / FM_OPS, oy = 98;
     for (int k = 0; k < FM_OPS; k++) {
@@ -489,7 +691,7 @@ static void refresh(lv_timer_t *t)
     m = s_m;
     s_m.program = -1;
     UNLOCK();
-    if (m.program >= 0) choose_patch(m.program);    /* a program change: that sound */
+    if (m.program >= 0) choose_voice(m.program);    /* a program change: that voice in the bank */
     seen = m.changes;
     for (int n = KEY_LO; n <= KEY_HI; n++)
         if (m.vel[n] != s_shown_vel[n]) { s_shown_vel[n] = m.vel[n]; key_colour(n, m.vel[n]); }
@@ -560,7 +762,7 @@ void ui_start(void)
     lv_obj_t *v = text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 2: the FM engine. Velocity, the LFO and patch banks come next.");
+    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 3: patch banks from the card. Velocity and the LFO come next.");
 
     /* what's connected */
     panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);
@@ -568,16 +770,21 @@ void ui_start(void)
     lv_obj_t *sd = panel(scr, 684, 64, 328, 104, "MICROSD CARD", &s_sd1, &s_sd2);
     lv_obj_set_width(s_sd1, 200);
     lv_obj_set_width(s_sd2, 296);
-    lv_label_set_text(s_sd1, "Not checked");
-    lv_label_set_text(s_sd2, "Patch banks (.syx) load from here");
     lv_obj_set_height(s_sd2, 22);
     button(sd, 328 - 16 - 92, 26, 92, 40, "Check", check_card, NULL);
 
-    /* the sound */
+    /* the sound: the bank and voice chosen last time, if they're still there */
     build_patch_panel(scr, 12, 176, 1000, 162);
-    memset(s_voice, 0, sizeof(s_voice));
-    patches_get(s_patch, s_voice);                  /* main.c gave the synth the same */
-    show_patch();
+    s_cur = ps_alloc(sizeof(bank_t));
+    s_viewed = ps_alloc(sizeof(bank_t));
+    char msg[64], path[200];
+    int saved_voice;
+    bool found = bank_scan(msg, sizeof(msg)) > 0 || strcmp(msg, "0 banks") == 0;
+    show_card(found, msg);
+    load_choice(path, sizeof(path), &saved_voice);
+    int i = bank_find(path);
+    s_bank = -1;                                    /* nothing yet: set_bank mustn't fall back to it */
+    if (i < 0 || !set_bank(i, saved_voice)) { bank_load(0, s_cur); s_bank = 0; choose_voice(0); }
 
     /* the keys as they're played */
     build_keyboard(scr, 12, 350, 1000, 84);

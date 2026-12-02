@@ -4,14 +4,15 @@ A 16-voice FM synthesiser in the style of the Yamaha DX7, for the **Waveshare
 ESP32-P4-WIFI6-Touch-LCD-7B**. You play it from any class-compliant USB MIDI keyboard, and the board's
 7" touchscreen is its front panel. It's Amber 16's sibling, on the same hardware.
 
-**Work in progress.** The FM engine is in (step 2): six operators, all 32 algorithms, feedback and
-the DX7's envelopes, with eight built-in sounds to choose from on the screen or by program change.
-Velocity, the LFO, keyboard scaling and loading patch banks are still to come.
+**Work in progress.** The FM engine is in: six operators, all 32 algorithms, feedback and the DX7's
+envelopes. It plays DX7 patch banks (`.syx` files) from the microSD card, chosen on the screen or by
+program change, as well as eight built-in sounds. Velocity, the LFO and keyboard scaling are still to
+come.
 
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
 2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes. *Done.*
-3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them.
+3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them. *Done.*
 4. **The rest of the voice:** 16 voices, keyboard scaling, velocity, the LFO and the pitch envelope.
 5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb.
 6. **Later:** recording to the card, a step sequencer, and a full patch editor.
@@ -22,7 +23,9 @@ Velocity, the LFO, keyboard scaling and loading patch banks are still to come.
 - **A USB MIDI keyboard** in the board's USB host port. Any class-compliant keyboard works; fader 9
   on an Arturia KeyLab Essential mk3 (or CC 7 on any keyboard) is the volume.
 - **A microSD card** (optional, FAT-formatted), for patch banks. Put `.syx` files at the top of the
-  card or in a folder called `sienna`.
+  card, in a folder called `sienna`, or in folders inside `sienna` (one level down). Standard 32-voice
+  DX7 banks, single-voice dumps and bare 4096-byte banks are all read. The last bank and voice
+  chosen come back at start-up.
 - **Sound out:**
   - the board's own codec and speaker connector (mono); and
   - an I2S DAC for proper stereo line out, about 4 ms behind the keys. Either:
@@ -49,6 +52,8 @@ cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c -lm -o
 ./fm_test
 cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c -lm -o synth_test
 ./synth_test
+cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c -lm -o syx_test
+./syx_test
 ```
 
 ## Licence
