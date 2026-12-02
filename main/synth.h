@@ -57,6 +57,10 @@ const char *synth_set_name(int id);
 int synth_set_cc(int id);                       /* the KeyLab knob's CC, or 0 */
 void synth_set_text(int id, char *buf, int cap);    /* what it means: "+6 dB", "430 ms" ... */
 unsigned synth_settings_changed(void);
+/* While the editor is open, the KeyLab's knobs are the editor's (it hands back any a page doesn't
+ * use, through synth_set): the synth leaves knob CCs alone. */
+void synth_knobs_elsewhere(bool yes);
+int synth_set_for_cc(int cc);                   /* the setting a knob's CC sets, or -1 */
 
 /* The limiter's lowest gain since last asked (1: not limiting), for the screen. The mix is held
  * one block (1.3 ms) for the limiter to look ahead. */

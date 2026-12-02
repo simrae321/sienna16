@@ -16,6 +16,9 @@ Attack, Release) that work on any patch; the KeyLab's knobs 1-9 set them. A look
 each operator's frequency, level, sensitivities, envelope (drag its points) and level scaling, the
 pitch envelope, the LFO, transpose and name. Changes are heard at once, even on held notes; Compare
 plays the voice as it was. Save puts it into a slot of `sienna/User.syx`, an ordinary DX7 bank.
+While the editor is open the KeyLab follows it: each page's knobs are marked K1-K9 on screen, and
+faders 1-4 set the shown envelope's rates and 5-8 its levels. Knobs a page doesn't use still work
+the macros and effects, and fader 9 stays volume.
 
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
@@ -23,7 +26,7 @@ plays the voice as it was. Save puts it into a slot of `sienna/User.syx`, an ord
 3. **Patch banks:** load 32-voice DX7 banks (`.syx` files) from the microSD card, and choose sounds from them. *Done.*
 4. **The rest of the voice:** keyboard scaling, velocity, the LFO and the pitch envelope, and a faster engine. *Done.*
 5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb. *Done.*
-6. **The patch editor.** *Done.* Next: the KeyLab's knobs on the editor's pages.
+6. **The patch editor.** *Done,* with the KeyLab's knobs and faders following its pages.
 7. **Later:** recording to the card, and a step sequencer.
 
 ## Hardware

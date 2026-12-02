@@ -281,9 +281,17 @@ static void all_off(void)
         if (s_v[i].fm.active && s_v[i].fm.held) release(&s_v[i]);
 }
 
+static volatile bool s_knobs_elsewhere;
+void synth_knobs_elsewhere(bool yes) { s_knobs_elsewhere = yes; }
+int synth_set_for_cc(int cc)
+{
+    for (int i = 0; cc && i < SET_COUNT; i++) if (s_def[i].cc == cc) return i;
+    return -1;
+}
+
 static bool knob(int cc, int v)
 {
-    if (!cc) return false;
+    if (!cc || s_knobs_elsewhere) return false;
     for (int i = 0; i < SET_COUNT; i++)
         if (s_def[i].cc == cc) { synth_set(i, v); apply_settings(); return true; }   /* at once: for a note right after */
     return false;

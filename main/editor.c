@@ -153,6 +153,8 @@ static void cycle_cb(lv_event_t *e)                 /* a button that steps round
     after_change(p);
 }
 
+static int knob_of(const prm_t *p);
+
 /* a tile: label, value, and a slider (or, for a few choices, a button that steps through them) */
 static void tile(lv_obj_t *parent, const prm_t *p, int x, int y, int w)
 {
@@ -161,7 +163,11 @@ static void tile(lv_obj_t *parent, const prm_t *p, int x, int y, int w)
     s_tile[i].p = p;
     lv_obj_t *t = kit_box(parent, x, y, w, 62, C_PANEL);
     lv_obj_set_style_radius(t, 8, 0);
-    kit_text(t, 10, 6, &lv_font_montserrat_12, C_DIM, p->label);
+    char lb[40];
+    int kn = knob_of(p);
+    if (kn) snprintf(lb, sizeof(lb), "%s  K%d", p->label, kn);   /* the KeyLab knob that moves it */
+    else snprintf(lb, sizeof(lb), "%s", p->label);
+    kit_text(t, 10, 6, &lv_font_montserrat_12, C_DIM, lb);
     s_tile[i].val = kit_text(t, 0, 4, &lv_font_montserrat_16, C_ACCENT, "");
     lv_obj_set_width(s_tile[i].val, w - 10);
     lv_obj_set_style_text_align(s_tile[i].val, LV_TEXT_ALIGN_RIGHT, 0);
@@ -214,7 +220,7 @@ static void eg_redraw(void)
     for (int k = 0; k < 4; k++)
         lv_obj_set_pos(s_eg.hdl[k], (int)s_eg.pts[at[k]].x - 14, (int)s_eg.pts[at[k]].y - 14);
     char b[96];
-    snprintf(b, sizeof(b), "Rates  %d  %d  %d  %d        Levels  %d  %d  %d  %d",
+    snprintf(b, sizeof(b), "Rates  %d  %d  %d  %d   (faders 1-4)        Levels  %d  %d  %d  %d   (faders 5-8)",
              s_v[eg_r(0)], s_v[eg_r(1)], s_v[eg_r(2)], s_v[eg_r(3)], s_v[eg_l(0)], s_v[eg_l(1)], s_v[eg_l(2)], s_v[eg_l(3)]);
     lv_label_set_text(s_eg.lbl, b);
 }
@@ -422,7 +428,7 @@ static const prm_t P_OL = { "Output level", FM_OP_OL, true, 99, K_NUM };
 static const prm_t P_KVS = { "Velocity", FM_OP_KVS, true, 7, K_NUM };
 static const prm_t P_AMS = { "Tremolo (AMS)", FM_OP_AMS, true, 3, K_NUM };
 static const prm_t P_RS = { "Rate scaling", FM_OP_RS, true, 7, K_NUM };
-static const prm_t P_BP = { "Break point", FM_OP_BP, true, 99, K_BP };
+static const prm_t P_BP = { "Break pt", FM_OP_BP, true, 99, K_BP };
 static const prm_t P_LD = { "L depth", FM_OP_LD, true, 99, K_NUM };
 static const prm_t P_LC = { "L curve", FM_OP_LC, true, 3, K_CURVE };
 static const prm_t P_RD = { "R depth", FM_OP_RD, true, 99, K_NUM };
@@ -438,6 +444,48 @@ static const prm_t P_TRNSP = { "Transpose", FM_TRNSP, false, 48, K_TRNSP };
 static const prm_t P_OKS = { "Oscillator key sync", FM_OKS, false, 1, K_TOGGLE };
 
 static void build_tab(void);
+
+/* ------------------------------------------------------------ the KeyLab's controls on each page */
+static const uint8_t KNOB_CC[9] = { 74, 71, 76, 77, 93, 18, 19, 16, 17 };
+static const uint8_t FADER_CC[8] = { 73, 75, 79, 72, 80, 81, 82, 83 };
+static const prm_t *const KNOBS_OP[9] = { &P_COARSE, &P_FINE, &P_DET, &P_OL, &P_KVS, &P_RS, &P_BP, &P_LD, &P_RD };
+static const prm_t *const KNOBS_LFO[9] = { &P_LFW, &P_LFS, &P_LFD, &P_LPMD, &P_LAMD, &P_LPMS, &P_LFKS, NULL, NULL };
+static const prm_t *const KNOBS_VOICE[9] = { &P_TRNSP, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+
+static const prm_t *const *page_knobs(void)
+{
+    return s_tab == T_OPERATOR ? KNOBS_OP : s_tab == T_LFO ? KNOBS_LFO : s_tab == T_VOICE ? KNOBS_VOICE : NULL;
+}
+
+static int knob_of(const prm_t *p)               /* 1..9, or 0 */
+{
+    const prm_t *const *k = page_knobs();
+    for (int i = 0; k && i < 9; i++) if (k[i] == p) return i + 1;
+    return 0;
+}
+
+bool editor_control(int cc, int v)
+{
+    if (!s_page || s_overlay) return false;
+    v = v < 0 ? 0 : v > 127 ? 127 : v;
+    for (int f = 0; f < 8; f++) {               /* faders: the envelope on show, rates then levels */
+        if (FADER_CC[f] != cc) continue;
+        if (!s_eg.area) return false;
+        const int k = f & 3, off = f < 4 ? eg_r(k) : eg_l(k);
+        set_value(off, (v * 99 + 63) / 127);
+        eg_redraw();
+        return true;
+    }
+    const prm_t *const *kn = page_knobs();
+    for (int i = 0; kn && i < 9; i++) {
+        if (KNOB_CC[i] != cc || !kn[i]) continue;
+        const prm_t *p = kn[i];
+        set_value(prm_off(p), (v * p->max + 63) / 127);
+        after_change(p);
+        return true;
+    }
+    return false;
+}
 
 static void show_head(void)
 {
@@ -626,6 +674,7 @@ static void done_cb(lv_event_t *e)
     lv_obj_delete(s_page);
     s_page = NULL;
     s_diagram = NULL;
+    synth_knobs_elsewhere(false);
     s_eg.area = NULL;
     if (s_hooks.closed) s_hooks.closed(changed);
 }
@@ -771,6 +820,7 @@ void editor_open(uint8_t *voice, const editor_hooks_t *hooks)
     if (s_op < 1 || s_op > 6) s_op = 1;
     s_page = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
     lv_obj_add_flag(s_page, LV_OBJ_FLAG_CLICKABLE);    /* nothing underneath is touched */
+    synth_knobs_elsewhere(true);                    /* the knobs are the editor's now */
 
     lv_obj_t *t = kit_text(s_page, 16, 14, &lv_font_montserrat_28, C_ACCENT, "EDIT");
     lv_obj_set_style_text_letter_space(t, 2, 0);
