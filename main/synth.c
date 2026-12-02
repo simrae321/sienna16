@@ -83,6 +83,7 @@ static void take_patch(void)
         if (s_v[i].fm.active && s_v[i].fm.patch == s_slot[slot]) s_v[i].fm.active = false;
     memcpy(s_slot[slot], s_req, FM_VOICE_SIZE);
     s_cur = slot;
+    fm_lfo_patch(s_slot[slot]);                         /* the LFO is the synth's: it follows the patch chosen */
     __atomic_store_n(&s_req_ready, 0, __ATOMIC_RELEASE);
 }
 
@@ -150,7 +151,8 @@ static void handle(const midi_msg_t *m)
             if (!s_pedal)
                 for (int i = 0; i < SYNTH_VOICES; i++)
                     if (s_v[i].sus) release(&s_v[i]);
-        } else if (m->d1 == 7 || m->d1 == 85) synth_set_master(m->d2);
+        } else if (m->d1 == 1) fm_lfo_wheel(m->d2);     /* the mod wheel: vibrato */
+        else if (m->d1 == 7 || m->d1 == 85) synth_set_master(m->d2);
         else if (m->d1 == 120 || m->d1 == 123) all_off();
         break;
     case MIDI_BEND: {
@@ -183,9 +185,11 @@ void synth_render(float *L, float *R, int n)
     s_gain_to = master_gain(s_master);
     memset(L, 0, sizeof(float) * (size_t)n);
     int active = 0;
-    for (int k = 0; k + FM_BLOCK <= n; k += FM_BLOCK)
+    for (int k = 0; k + FM_BLOCK <= n; k += FM_BLOCK) {
+        fm_lfo_block();
         for (int i = 0; i < SYNTH_VOICES; i++)
             if (s_v[i].fm.active) fm_voice_render(&s_v[i].fm, L + k);
+    }
     for (int i = 0; i < SYNTH_VOICES; i++) active += s_v[i].fm.active;
     for (int i = 0; i < n; i++) {
         s_gain += (s_gain_to - s_gain) * 0.002f;        /* about 10 ms */

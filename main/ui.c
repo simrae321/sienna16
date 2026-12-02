@@ -762,7 +762,7 @@ void ui_start(void)
     lv_obj_t *v = text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 3: patch banks from the card. Velocity and the LFO come next.");
+    text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 4: velocity, level scaling, the LFO and the pitch envelope.");
 
     /* what's connected */
     panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);

@@ -34,15 +34,32 @@ static void make(int alg, int fb, const int ol[6], const int fc[6])
 static void opset(int op, int p, int v) { P[fm_op_offset(op, p)] = (uint8_t)v; }
 
 /* play a note and render blocks into buf (from the start) */
-static int play(int note, int blocks)
+static int play_vel(int note, int vel, int blocks)
 {
     memset(&V, 0, sizeof(V));
-    fm_voice_on(&V, P, note, 100);
+    fm_lfo_patch(P);                            /* as the synth does when a patch is chosen */
+    fm_voice_on(&V, P, note, vel);
     memset(buf, 0, sizeof(buf));
     int b;
-    for (b = 0; b < blocks && b * FM_BLOCK < (int)(sizeof(buf) / sizeof(buf[0])); b++) fm_voice_render(&V, buf + b * FM_BLOCK);
+    for (b = 0; b < blocks && b * FM_BLOCK < (int)(sizeof(buf) / sizeof(buf[0])); b++) {
+        fm_lfo_block();
+        fm_voice_render(&V, buf + b * FM_BLOCK);
+    }
     return b * FM_BLOCK;
 }
+static int play(int note, int blocks) { return play_vel(note, 100, blocks); }
+
+/* the frequency over a stretch, from the zero crossings in it */
+static double freq_at(double t, double len)
+{
+    int a = (int)(t * FS), n = (int)(len * FS);
+    if (a < 1) a = 1;
+    int first = -1, last = -1, z = 0;
+    for (int i = a; i < a + n; i++)
+        if (buf[i - 1] < 0 && buf[i] >= 0) { z++; if (first < 0) first = i; last = i; }
+    return z > 1 ? (double)(z - 1) * FS / (last - first) : 0;
+}
+static double db(double x) { return 20 * log10(x); }
 
 /* the amplitude of the component at hz, over n samples from start (a whole number of cycles is best) */
 static double amp_at(const float *x, int n, double hz)
@@ -177,6 +194,144 @@ int main(void)
     printf("release at rate 99: ended after %.1f ms\n", b * 1000.0 * FM_BLOCK / FS);
     CHECK(!V.active && b * FM_BLOCK < FS * 0.05);
 
+
+    /* ---- velocity: no sensitivity, no change; sensitivity 7, the DX7's curve */
+    {
+        make(1, 0, one, r1);
+        opset(1, FM_OP_L1, 99); opset(1, FM_OP_OL, 90);
+        n = play_vel(60, 20, SECS(0.3)); float quiet = peak(buf + 4800, n - 4800);
+        n = play_vel(60, 127, SECS(0.3)); float loud = peak(buf + 4800, n - 4800);
+        CHECK(fabsf(loud - quiet) < 1e-4f);
+        opset(1, FM_OP_KVS, 7);
+        for (int vel = 32; vel <= 127; vel += 95) {
+            n = play_vel(60, vel, SECS(0.3));
+            double got = db(peak(buf + 4800, n - 4800) / loud);
+            double want = fm_velocity_offset(vel, 7) / 256.0 * 6.0206;
+            printf("velocity %3d, sensitivity 7: %+.2f dB (expected %+.2f)\n", vel, got, want);
+            CHECK(fabs(got - want) < 0.15);
+        }
+    }
+
+    /* ---- keyboard level scaling: -LIN to the left, +EXP to the right, of the break point C3 */
+    {
+        make(1, 0, one, r1);
+        opset(1, FM_OP_OL, 80); opset(1, FM_OP_BP, 39);
+        opset(1, FM_OP_LD, 99); opset(1, FM_OP_LC, 0); opset(1, FM_OP_RD, 60); opset(1, FM_OP_RC, 2);
+        n = play(60, SECS(0.3)); float mid = peak(buf + 4800, n - 4800);
+        CHECK(fm_level_scaling(P + fm_op_offset(1, 0), 60) == 0);
+        for (int note = 36; note <= 96; note += 60) {
+            n = play(note, SECS(0.3));
+            double got = db(peak(buf + 4800, n - 4800) / mid);
+            double want = fm_level_scaling(P + fm_op_offset(1, 0), note) * 0.75;   /* 0.75 dB a step */
+            printf("level scaling at note %d: %+.2f dB (expected %+.2f)\n", note, got, want);
+            CHECK(fabs(got - want) < 0.15);
+            CHECK(note < 60 ? got < -5 : got > 5);
+        }
+    }
+
+    /* ---- the LFO: vibrato at the published speed and depth (sine, speed 35, depth 99, sensitivity 7) */
+    {
+        make(1, 0, one, r1);
+        P[FM_LFS] = 35; P[FM_LFW] = 4; P[FM_LPMD] = 99; P[FM_LPMS] = 7; P[FM_LFD] = 0;
+        n = play(69, SECS(3));
+        double lo = 1e9, hi = 0;
+        int ups = 0; double prev = 0;
+        for (double t = 0.1; t < 2.9; t += 0.01) {     /* the pitch every 10 ms, over 2.8 s */
+            double f = freq_at(t, 0.012);
+            if (f < lo) lo = f;
+            if (f > hi) hi = f;
+            if (prev && prev < 440 && f >= 440) ups++;
+            prev = f;
+        }
+        double rate = ups / 2.8, swing = 1200 * log2(hi / 440);
+        printf("vibrato: %.2f Hz (expected %.2f), up to %+.0f cents (expected about %+.0f)\n",
+               rate, fm_lfo_hz(35), swing, 1200 * 127.0 * 255 * 0.5 / 32768);
+        CHECK(fabs(rate - fm_lfo_hz(35)) < 0.4);
+        CHECK(fabs(swing - 1200 * 127.0 * 255 * 0.5 / 32768) < 40);
+        CHECK(fabs(1200 * log2(lo / 440) + swing) < 40);              /* as far down as up */
+    }
+    /* the LFO's speeds, as published: about 0.06 Hz at 0, 5.8 at 35, 24 at 99 */
+    printf("LFO speeds: %.3f, %.2f, %.2f Hz\n", fm_lfo_hz(0), fm_lfo_hz(35), fm_lfo_hz(99));
+    CHECK(fabsf(fm_lfo_hz(0) - 0.0645f) < 0.002f && fabsf(fm_lfo_hz(35) - 5.81f) < 0.05f && fabsf(fm_lfo_hz(99) - 23.9f) < 0.2f);
+    /* the delay: none at first, then the vibrato fades in */
+    {
+        make(1, 0, one, r1);
+        P[FM_LFS] = 35; P[FM_LFW] = 4; P[FM_LPMD] = 99; P[FM_LPMS] = 7; P[FM_LFD] = 70;
+        n = play(69, SECS(3));
+        double early = 0, late = 0;
+        for (double t = 0.05; t < 0.6; t += 0.01) { double d = fabs(1200 * log2(freq_at(t, 0.012) / 440)); if (d > early) early = d; }
+        for (double t = 2.0; t < 2.9; t += 0.01) { double d = fabs(1200 * log2(freq_at(t, 0.012) / 440)); if (d > late) late = d; }
+        printf("LFO delay 70: %.1f cents at first, %.0f cents after 2 s\n", early, late);
+        CHECK(early < 3 && late > 400);
+    }
+    /* the mod wheel: vibrato with no depth in the patch, at the voice's sensitivity */
+    {
+        make(1, 0, one, r1);
+        P[FM_LFW] = 4; P[FM_LPMD] = 0; P[FM_LPMS] = 3;
+        fm_lfo_wheel(127);
+        n = play(69, SECS(2));
+        fm_lfo_wheel(0);
+        double hi = 0;
+        for (double t = 0.1; t < 1.9; t += 0.01) { double f = freq_at(t, 0.012); if (f > hi) hi = f; }
+        double want = 1200 * 127.0 * 33 * 0.5 / 32768;
+        printf("mod wheel up, sensitivity 3: up to %+.1f cents (expected about %+.1f)\n", 1200 * log2(hi / 440), want);
+        CHECK(fabs(1200 * log2(hi / 440) - want) < 8);
+    }
+    /* tremolo: an operator with AMS 3 at full depth swings about 48 dB; with AMS 0, not at all */
+    for (int ams = 0; ams <= 3; ams += 3) {
+        make(1, 0, one, r1);
+        P[FM_LFS] = 20; P[FM_LFW] = 4; P[FM_LAMD] = 99; P[FM_LFD] = 0;
+        opset(1, FM_OP_AMS, ams);
+        n = play(69, SECS(2.5));
+        float lo = 1, hi = 0;
+        for (int b = SECS(0.2); b < SECS(2.4); b += 2) {
+            float p = peak(buf + b * FM_BLOCK, FM_BLOCK * 2);
+            if (p < lo) lo = p;
+            if (p > hi) hi = p;
+        }
+        printf("tremolo, AMS %d: swings %.1f dB\n", ams, db(hi / (lo > 0 ? lo : 1e-9f)));
+        if (ams) CHECK(db(hi / lo) > 40 && db(hi / lo) < 56);
+        else CHECK(db(hi / lo) < 0.1);
+    }
+
+    /* ---- the pitch envelope: up 0.75 octave while held (levels 74), back down on release */
+    {
+        make(1, 0, one, r1);
+        for (int k = 0; k < 4; k++) P[FM_PR1 + k] = 99;
+        P[FM_PL1] = P[FM_PL1 + 1] = P[FM_PL1 + 2] = 74; P[FM_PL1 + 3] = 50;
+        opset(1, FM_OP_R4, 30);                 /* a slow release, to hear the pitch come back */
+        CHECK(fabsf(fm_penv_octaves(74) - 0.75f) < 1e-6f && fm_penv_octaves(50) == 0.0f);
+        memset(&V, 0, sizeof(V));
+        fm_lfo_patch(P);
+        fm_voice_on(&V, P, 69, 100);
+        memset(buf, 0, sizeof(buf));
+        for (int k = 0; k < SECS(1); k++) { fm_lfo_block(); fm_voice_render(&V, buf + k * FM_BLOCK); }
+        fm_voice_off(&V);
+        for (int k = SECS(1); k < SECS(2); k++) { fm_lfo_block(); fm_voice_render(&V, buf + k * FM_BLOCK); }
+        double held = freq_at(0.5, 0.4), after = freq_at(1.5, 0.4);
+        printf("pitch envelope: %.1f Hz held (expected %.1f), %.1f Hz after release (expected 440)\n", held, 440 * pow(2, 0.75), after);
+        CHECK(fabs(held - 440 * pow(2, 0.75)) < 1 && fabs(after - 440) < 1);
+    }
+    /* its speed: rate 50 moves 41 / 21.3 octaves a second, so half way to 0.75 octave in 0.195 s */
+    {
+        make(1, 0, one, r1);
+        P[FM_PR1] = 50; P[FM_PL1] = P[FM_PL1 + 1] = P[FM_PL1 + 2] = 74; P[FM_PL1 + 3] = 50;
+        n = play(69, SECS(1));
+        double f = freq_at(0.19, 0.01), want = 440 * pow(2, 0.375);
+        printf("pitch envelope rate 50: %.1f Hz at 0.195 s (expected about %.1f)\n", f, want);
+        CHECK(fabs(f / want - 1) < 0.02);
+    }
+    /* fixed-frequency operators stay put: no pitch envelope, no vibrato */
+    {
+        make(1, 0, one, r1);
+        opset(1, FM_OP_MODE, 1); opset(1, FM_OP_FC, 2);
+        P[FM_PL1] = P[FM_PL1 + 1] = P[FM_PL1 + 2] = 74; P[FM_LPMD] = 99; P[FM_LPMS] = 7; P[FM_LFW] = 4;
+        n = play(69, SECS(1));
+        double f = freq_at(0.2, 0.7);
+        printf("fixed 100 Hz with the pitch envelope and vibrato on: %.2f Hz\n", f);
+        CHECK(fabs(f - 100) < 0.05);
+    }
+
     /* ---- the algorithms: carriers as on the DX7's chart; every operator either a carrier or
      * modulating another; and, sounding alone, a carrier is heard and a modulator isn't */
     static const int carriers[32] = { 2, 2, 2, 2, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 3, 3, 4, 4, 4, 5, 5, 3, 3, 3, 4, 4, 5, 6 };
@@ -297,6 +452,21 @@ int main(void)
     m = (midi_msg_t){ 0, 0x80, 64, 0 }; synth_midi(&m);
     for (int k = 0; k < 750 * 2; k++) synth_render(L, R, 64);
     CHECK(synth_active_voices() == 0);
+    {   /* the mod wheel through the synth: vibrato on INIT VOICE (sensitivity 3) */
+        uint8_t init[FM_VOICE_SIZE];
+        fm_init_voice(init);
+        synth_set_patch(init);
+        m = (midi_msg_t){ 0, 0xB0, 1, 127 }; synth_midi(&m);
+        m = (midi_msg_t){ 0, 0x90, 69, 100 }; synth_midi(&m);
+        for (int k = 0; k < SECS(1.5) / 2; k++) { synth_render(L, R, 64); memcpy(buf + k * 64, L, sizeof(L)); }
+        double lo = 1e9, hi = 0;
+        for (double t = 0.2; t < 1.4; t += 0.01) { double f = freq_at(t, 0.012); if (f > 0 && f < lo) lo = f; if (f > hi) hi = f; }
+        printf("synth, mod wheel up: %.1f to %.1f Hz\n", lo, hi);
+        CHECK(hi > 455 && lo < 425);
+        m = (midi_msg_t){ 0, 0xB0, 1, 0 }; synth_midi(&m);
+        m = (midi_msg_t){ 0, 0x80, 69, 0 }; synth_midi(&m);
+        for (int k = 0; k < 750; k++) synth_render(L, R, 64);
+    }
 
     /* ---- patches.wav: each sound in turn: a note, a chord, then a quick run up and down */
     {

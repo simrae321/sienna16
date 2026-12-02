@@ -4,19 +4,46 @@
  */
 /* One FM voice: see fm.h.
  *
- * The level, envelope and frequency curves follow the DX7's measured behaviour as published in the
- * Music Synthesizer for Android project (R. Levien, Apache 2.0), whose figures the Dexed emulator
- * also uses: the output-level table below level 20, the envelope's rate steps and its attack shape,
- * the 4 pi limit on modulation, the feedback scaling, and the detune curve. The code is this
- * project's own. */
+ * The level, envelope, velocity, level-scaling, LFO, pitch-envelope and frequency curves follow the
+ * DX7's measured behaviour as published in the Music Synthesizer for Android project (R. Levien,
+ * Apache 2.0), whose figures the Dexed emulator also uses: the output-level table below level 20,
+ * the envelope's rate steps and attack shape, the 4 pi limit on modulation, the feedback scaling,
+ * the detune curve, the velocity table, the exponential level-scaling table, the LFO's speeds and
+ * delay, and the pitch envelope's rates and levels. The amount of tremolo for each amplitude
+ * modulation sensitivity is this project's own choice (the published figures are rough there).
+ * The code is this project's own. */
 #include "fm.h"
 #include <math.h>
 #include <string.h>
 
-#define SINE_BITS 12
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define FM_HOT IRAM_ATTR                        /* the operator loop: in internal RAM (a few hundred bytes) */
+#else
+#define FM_HOT
+#endif
+
+/* ------------------------------------------------------------ the sine table
+ * 1024 points of sin, 2^30 full scale, and the step to the next point, so an oscillator reads it
+ * with interpolation: the top 10 bits of the phase choose the point, the next 8 how far to the next. */
+#define SINE_BITS 10
 #define SINE_N    (1 << SINE_BITS)
-static float s_sine[SINE_N + 1];                /* one cycle, and the first point again */
+static int32_t s_sin[SINE_N], s_dsin[SINE_N];
 static float s_fs = 48000.0f;
+
+static inline int32_t FM_HOT sine(uint32_t p)
+{
+    const uint32_t i = p >> (32 - SINE_BITS);
+    const int32_t f = (int32_t)((p >> (32 - SINE_BITS - 8)) & 0xFF);
+    return s_sin[i] + ((s_dsin[i] * f) >> 8);
+}
+
+/* sin(phase + mod) times gain: mod in 2^24 to a cycle, gain 2^26 to a cycle, out 2^24 to a cycle */
+static inline int32_t FM_HOT osc(uint32_t phase, int32_t mod, int32_t gain)
+{
+    const int32_t s = sine(phase + ((uint32_t)mod << 8));
+    return (int32_t)(((int64_t)s * gain) >> 32);
+}
 
 /* ------------------------------------------------------------ the 32 algorithms
  * For each: the carriers, and for each operator, which operators modulate it (bit k-1: operator k).
@@ -70,13 +97,15 @@ unsigned fm_alg_mods(int alg, int op) { return s_alg[alg & 31].mods[op - 1]; }
 int fm_alg_fb_op(int alg) { return s_alg[alg & 31].fb_op; }
 int fm_alg_fb_src(int alg) { return s_alg[alg & 31].fb_src; }
 
-/* ------------------------------------------------------------ levels and envelopes
+/* ------------------------------------------------------------ levels
  * Levels are on a log scale, 256 steps to a doubling of amplitude. An operator's amplitude, in
  * cycles of phase shift when it's a modulator, is 2^((level - 3584) / 256): with its output level
  * and envelope both at 99, the level is 3840 and the amplitude 2 cycles (4 pi radians). */
 #define LVL_ZERO_DB 3584.0f
 #define LVL_MIN     16.0f                       /* the bottom of the envelope: about -84 dB */
 #define LVL_JUMP    1716.0f                     /* an attack starts from here at least */
+#define GAIN_ONE    67108864.0f                 /* 2^26: an amplitude of one cycle */
+#define GAIN_QUIET  (GAIN_ONE / 4096)           /* below this an operator can't be heard, nor heard to modulate */
 
 static const uint8_t s_low_levels[20] = { 0, 5, 9, 13, 17, 20, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 42, 43, 45, 46 };
 int fm_scale_level(int l)
@@ -86,7 +115,41 @@ int fm_scale_level(int l)
     return l >= 20 ? l + 28 : s_low_levels[l];
 }
 
-/* A rate (0..99) with rate scaling, as level steps a second. Four rates to a doubling of speed. */
+/* velocity: how much louder or quieter than at about 100, in level steps, for a sensitivity 0..7 */
+static const uint8_t s_velocity[64] = {
+    0, 70, 86, 97, 106, 114, 121, 126, 132, 138, 142, 148, 152, 156, 160, 163,
+    166, 170, 173, 174, 178, 181, 184, 186, 189, 190, 194, 196, 198, 200, 202, 205,
+    206, 209, 211, 214, 216, 218, 220, 222, 224, 225, 227, 229, 230, 232, 233, 235,
+    237, 238, 240, 241, 242, 243, 244, 246, 246, 248, 249, 250, 251, 252, 253, 254,
+};
+int fm_velocity_offset(int vel, int sens)
+{
+    vel = vel < 0 ? 0 : vel > 127 ? 127 : vel;
+    int v = (int)s_velocity[vel >> 1] - 239;
+    return ((sens * v + 7) >> 3) << 4;
+}
+
+/* keyboard level scaling: either side of the break point, by depth, on a curve:
+ * 0 -LIN, 1 -EXP, 2 +EXP, 3 +LIN (as the DX7 numbers them) */
+static const uint8_t s_exp_scale[33] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 14, 16, 19, 23, 27, 33, 39, 47, 56, 66,
+    80, 94, 110, 126, 142, 158, 174, 190, 206, 222, 238, 250,
+};
+static int scale_curve(int group, int depth, int curve)
+{
+    int s;
+    if (curve == 0 || curve == 3) s = (group * depth * 329) >> 12;
+    else s = (s_exp_scale[group > 32 ? 32 : group] * depth * 329) >> 15;
+    return curve < 2 ? -s : s;
+}
+int fm_level_scaling(const uint8_t *p, int note)
+{
+    int off = note - p[FM_OP_BP] - 17;
+    if (off >= 0) return scale_curve((off + 1) / 3, p[FM_OP_RD], p[FM_OP_RC] & 3);
+    return scale_curve(-(off - 1) / 3, p[FM_OP_LD], p[FM_OP_LC] & 3);
+}
+
+/* ------------------------------------------------------------ envelopes */
 static int qrate(int rate, int add)
 {
     int q = ((rate > 99 ? 99 : rate) * 41 >> 6) + add;
@@ -135,13 +198,131 @@ static void env_run(fm_env_t *e, const uint8_t *p, int n)
     }
 }
 
-static float env_gain(const fm_env_t *e)
+/* the gain for a level (less any tremolo), 2^26 to a cycle; 0 if it couldn't be heard */
+static int32_t level_gain(float level)
 {
-    return e->level <= LVL_MIN ? 0.0f : exp2f((e->level - LVL_ZERO_DB) * (1.0f / 256.0f));
+    if (level <= LVL_MIN) return 0;
+    float g = exp2f((level - LVL_ZERO_DB) * (1.0f / 256.0f)) * GAIN_ONE;
+    return g < GAIN_QUIET ? 0 : (int32_t)g;
 }
 
+/* ------------------------------------------------------------ the pitch envelope (in octaves) */
+static const uint8_t s_penv_rate[100] = {
+    1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14,
+    14, 15, 16, 16, 17, 18, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 33, 34, 36, 37, 38,
+    39, 41, 42, 44, 46, 47, 49, 51, 53, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 79, 82, 85,
+    88, 91, 94, 98, 102, 106, 110, 115, 120, 125, 130, 135, 141, 147, 153, 159, 165, 171, 178, 185,
+    193, 202, 211, 232, 243, 254, 255,
+};
+static const int8_t s_penv_level[100] = {
+    -128, -116, -104, -95, -85, -76, -68, -61, -56, -52, -49, -46, -43, -41, -39, -37, -35, -33, -32,
+    -31, -30, -29, -28, -27, -26, -25, -24, -23, -22, -21, -20, -19, -18, -17, -16, -15, -14, -13, -12,
+    -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 38, 40, 43, 46, 49,
+    53, 58, 65, 73, 82, 92, 103, 115, 127,
+};
+float fm_penv_octaves(int level) { return s_penv_level[level > 99 ? 99 : level] * (1.0f / 32.0f); }
+
+static void penv_stage(fm_pitch_env_t *e, const uint8_t *patch, int stage)
+{
+    e->stage = stage;
+    if (stage > 3) return;
+    e->target = fm_penv_octaves(patch[FM_PL1 + stage]);
+    e->rising = e->target > e->level;
+    int r = patch[FM_PR1 + stage];
+    e->rate = s_penv_rate[r > 99 ? 99 : r] / 21.3f / s_fs;    /* octaves a sample */
+}
+
+static void penv_run(fm_pitch_env_t *e, const uint8_t *patch, int n)
+{
+    if (e->stage > 3) return;
+    const float d = e->rate * (float)n;
+    bool done;
+    if (e->rising) { e->level += d; done = e->level >= e->target; }
+    else { e->level -= d; done = e->level <= e->target; }
+    if (done) {
+        e->level = e->target;
+        if (e->stage < 2 || e->stage == 3) penv_stage(e, patch, e->stage + 1);   /* holds at level 3 while held */
+    }
+}
+
+/* ------------------------------------------------------------ the LFO (one, for all the voices) */
+static struct {
+    uint32_t phase, inc;                        /* a block's worth */
+    uint32_t delay1, delay2;                    /* per block, before and after half way through the delay */
+    uint8_t wave, sync, rnd;
+    float pmd, amd;                             /* depths, 0..127 */
+    float value;                                /* 0..1, this block */
+    float wheel;                                /* the mod wheel, as a depth 0..127 */
+} s_lfo;
+
+static float lfo_unit(void) { return (float)FM_BLOCK * 25190424.0f / s_fs; }
+
+static int lfo_speed(int speed)
+{
+    speed = speed > 99 ? 99 : speed;
+    int sr = speed == 0 ? 1 : (165 * speed) >> 6;
+    return sr * (sr < 160 ? 11 : (11 + ((sr - 160) >> 4)));
+}
+
+float fm_lfo_hz(int speed) { return (float)lfo_speed(speed) * 25190424.0f / 4294967296.0f; }
+
+void fm_lfo_patch(const uint8_t *p)
+{
+    s_lfo.inc = (uint32_t)(lfo_unit() * (float)lfo_speed(p[FM_LFS]));
+    int a = 99 - (p[FM_LFD] > 99 ? 99 : p[FM_LFD]);
+    if (a == 99) s_lfo.delay1 = s_lfo.delay2 = 0xFFFFFFFFu;   /* no delay */
+    else {
+        a = (16 + (a & 15)) << (1 + (a >> 4));
+        s_lfo.delay1 = (uint32_t)(lfo_unit() * (float)a);
+        a &= 0xFF80;
+        if (a < 0x80) a = 0x80;
+        s_lfo.delay2 = (uint32_t)(lfo_unit() * (float)a);
+    }
+    s_lfo.wave = p[FM_LFW] > 5 ? 0 : p[FM_LFW];
+    s_lfo.sync = p[FM_LFKS] & 1;
+    s_lfo.pmd = (float)((p[FM_LPMD] > 99 ? 99 : p[FM_LPMD]) * 165 >> 7);
+    s_lfo.amd = (float)((p[FM_LAMD] > 99 ? 99 : p[FM_LAMD]) * 165 >> 7);
+}
+
+void fm_lfo_wheel(int v) { s_lfo.wheel = (float)(v < 0 ? 0 : v > 127 ? 127 : v); }
+float fm_lfo_value(void) { return s_lfo.value; }
+
+void fm_lfo_block(void)
+{
+    const uint32_t before = s_lfo.phase;
+    s_lfo.phase += s_lfo.inc;
+    const uint32_t p = s_lfo.phase;
+    const float x = (float)p * (1.0f / 4294967296.0f);  /* 0..1 through the cycle */
+    switch (s_lfo.wave) {
+    case 0: s_lfo.value = x < 0.5f ? 2.0f * x : 2.0f - 2.0f * x; break;                  /* triangle */
+    case 1: s_lfo.value = (float)((~p ^ 0x80000000u) >> 8) * (1.0f / 16777216.0f); break; /* saw down */
+    case 2: s_lfo.value = (float)((p ^ 0x80000000u) >> 8) * (1.0f / 16777216.0f); break;  /* saw up */
+    case 3: s_lfo.value = p < 0x80000000u ? 1.0f : 0.0f; break;                         /* square */
+    case 4: s_lfo.value = 0.5f + 0.5f * sinf(2.0f * (float)M_PI * x); break;            /* sine */
+    default:                                                                            /* sample and hold */
+        if (p < before) s_lfo.rnd = (uint8_t)(s_lfo.rnd * 179 + 17);
+        s_lfo.value = (float)((s_lfo.rnd ^ 0x80) + 1) * (1.0f / 256.0f);
+        break;
+    }
+}
+
+/* how far through the LFO's delay this voice is, 0..1, moving it on a block */
+static float lfo_delay(fm_voice_t *v)
+{
+    uint64_t d = (uint64_t)v->lfo_delay + (v->lfo_delay < 0x80000000u ? s_lfo.delay1 : s_lfo.delay2);
+    if (d >= 0x100000000ull) { v->lfo_delay = 0xFFFFFFFFu; return 1.0f; }
+    v->lfo_delay = (uint32_t)d;
+    if (d < 0x80000000u) return 0.0f;
+    return (float)(d - 0x80000000u) * (1.0f / 2147483648.0f);
+}
+
+/* the voice's vibrato sensitivity (LPMS 0..7) and the operators' tremolo (AMS 0..3) */
+static const uint8_t s_pms[8] = { 0, 10, 20, 33, 55, 92, 153, 255 };
+static const float s_ams[4] = { 0.0f, 530.0f, 875.0f, 2048.0f };   /* level steps at full depth: 12, 20, 48 dB */
+
 /* ------------------------------------------------------------ frequencies */
-static float op_hz(const uint8_t *p, int note, float bend)
+static float op_hz(const uint8_t *p, int note)
 {
     int det = p[FM_OP_DET] - 7;
     if (p[FM_OP_MODE]) {                        /* fixed: 1, 10, 100 or 1000 Hz, times up to 9.772 */
@@ -152,21 +333,24 @@ static float op_hz(const uint8_t *p, int note, float bend)
     float lf = log2f(base);                     /* detune is wider for low notes, as on the DX7 */
     float d = det * (0.0209f / 7.0f) * expf(-0.396f * lf) * lf;
     float coarse = p[FM_OP_FC] ? (float)p[FM_OP_FC] : 0.5f;
-    return base * exp2f(d) * bend * coarse * (1.0f + p[FM_OP_FF] * 0.01f);
+    return base * exp2f(d) * coarse * (1.0f + p[FM_OP_FF] * 0.01f);
 }
 
-static uint32_t hz_inc(float hz)
-{
-    double x = hz / s_fs;
-    if (x > 0.49) x = 0.49;                     /* below half the sample rate */
-    return (uint32_t)(x * 4294967296.0);
-}
+static float hz_inc(float hz) { return hz / s_fs * 4294967296.0f; }
+
+/* a phase step, kept below half the sample rate */
+static uint32_t to_inc(float f) { return f >= 0.49f * 4294967296.0f ? (uint32_t)(0.49f * 4294967296.0f) : (uint32_t)f; }
 
 /* ------------------------------------------------------------ the voice */
 void fm_init(float fs)
 {
     s_fs = fs;
-    for (int i = 0; i <= SINE_N; i++) s_sine[i] = sinf(2.0f * (float)M_PI * i / SINE_N);
+    for (int i = 0; i < SINE_N; i++) s_sin[i] = (int32_t)lrint(sin(2.0 * M_PI * i / SINE_N) * 1073741824.0);
+    for (int i = 0; i < SINE_N; i++) s_dsin[i] = s_sin[(i + 1) & (SINE_N - 1)] - s_sin[i];
+    memset(&s_lfo, 0, sizeof(s_lfo));
+    uint8_t init[FM_VOICE_SIZE];
+    fm_init_voice(init);
+    fm_lfo_patch(init);
 }
 
 static int transposed(const uint8_t *patch, int note)
@@ -177,26 +361,33 @@ static int transposed(const uint8_t *patch, int note)
 
 void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel)
 {
-    (void)vel;                                  /* step 4: velocity sensitivity */
     const bool fresh = !v->active;
     v->patch = patch;
     v->note = note;
     v->held = true;
     v->active = true;
+    if (fresh) v->bend = 1.0f;
     int n = transposed(patch, note);
     int x = n / 3 - 7;
     x = x < 0 ? 0 : x > 31 ? 31 : x;
     for (int k = 0; k < FM_OPS; k++) {
         fm_op_t *o = &v->op[k];
         const uint8_t *p = patch + fm_op_offset(k + 1, 0);
-        if (fresh) { o->env.level = 0.0f; o->gain = 0.0f; }
+        if (fresh) { o->env.level = 0.0f; o->gain = 0; }
         if (fresh || patch[FM_OKS]) o->phase = 0;
         o->env.qrate_add = (p[FM_OP_RS] * x) >> 3;
-        o->env.out_level = (float)(fm_scale_level(p[FM_OP_OL]) << 5);
-        o->inc = hz_inc(op_hz(p, n, 1.0f));
+        int ol = fm_scale_level(p[FM_OP_OL]) + fm_level_scaling(p, n);
+        ol = (ol > 127 ? 127 : ol) << 5;
+        ol += fm_velocity_offset(vel, p[FM_OP_KVS] & 7);
+        o->env.out_level = (float)(ol < 0 ? 0 : ol);
+        o->base_inc = hz_inc(op_hz(p, n));
+        o->inc = to_inc(o->base_inc);
         env_stage(&o->env, p, 0);
     }
-    if (fresh) v->fb1 = v->fb2 = 0.0f;
+    if (fresh) { v->fb1 = v->fb2 = 0; v->penv.level = fm_penv_octaves(patch[FM_PL1 + 3]); }
+    penv_stage(&v->penv, patch, 0);
+    v->lfo_delay = 0;
+    if (s_lfo.sync) s_lfo.phase = 0x7FFFFFFFu;  /* key sync: the LFO starts afresh, half way through */
 }
 
 void fm_voice_off(fm_voice_t *v)
@@ -204,44 +395,31 @@ void fm_voice_off(fm_voice_t *v)
     v->held = false;
     for (int k = 0; k < FM_OPS; k++)
         if (v->op[k].env.stage < 3) env_stage(&v->op[k].env, v->patch + fm_op_offset(k + 1, 0), 3);
+    if (v->penv.stage < 3) penv_stage(&v->penv, v->patch, 3);
 }
 
 void fm_voice_pitch(fm_voice_t *v, float ratio)
 {
-    if (!v->active) return;
-    int n = transposed(v->patch, v->note);
-    for (int k = 0; k < FM_OPS; k++) {
-        const uint8_t *p = v->patch + fm_op_offset(k + 1, 0);
-        if (!p[FM_OP_MODE]) v->op[k].inc = hz_inc(op_hz(p, n, ratio));
-    }
+    if (v->active) v->bend = ratio;             /* used from the next block */
 }
 
-/* one sample of one operator: mod is the phase shift in cycles */
-static inline float op_sample(uint32_t phase, float mod)
-{
-    uint32_t pm = phase + ((uint32_t)(int32_t)(mod * 16777216.0f) << 8);
-    uint32_t i = pm >> (32 - SINE_BITS);
-    float fr = (float)(pm & ((1u << (32 - SINE_BITS)) - 1)) * (1.0f / (float)(1u << (32 - SINE_BITS)));
-    float a = s_sine[i];
-    return a + (s_sine[i + 1] - a) * fr;
-}
-
+/* ------------------------------------------------------------ working out a block */
 /* a whole block of one operator, its input (or NULL) given */
-static void op_block(fm_op_t *o, const float *in, float *out, float g0, float g1)
+static void FM_HOT op_block(fm_op_t *o, const int32_t *in, int32_t *out, int32_t g0, int32_t g1)
 {
     uint32_t ph = o->phase;
     const uint32_t inc = o->inc;
-    if (g0 == 0.0f && g1 == 0.0f) {             /* silent: just keep the phase turning */
-        memset(out, 0, sizeof(float) * FM_BLOCK);
+    if (g0 == 0 && g1 == 0) {                   /* silent: just keep the phase turning */
+        memset(out, 0, sizeof(int32_t) * FM_BLOCK);
         o->phase = ph + inc * FM_BLOCK;
         return;
     }
-    const float dg = (g1 - g0) * (1.0f / FM_BLOCK);
-    float g = g0;
+    const int32_t dg = (g1 - g0) / FM_BLOCK;
+    int32_t g = g0;
     if (in) {
-        for (int i = 0; i < FM_BLOCK; i++) { g += dg; out[i] = op_sample(ph, in[i]) * g; ph += inc; }
+        for (int i = 0; i < FM_BLOCK; i++) { g += dg; out[i] = osc(ph, in[i], g); ph += inc; }
     } else {
-        for (int i = 0; i < FM_BLOCK; i++) { g += dg; out[i] = op_sample(ph, 0.0f) * g; ph += inc; }
+        for (int i = 0; i < FM_BLOCK; i++) { g += dg; out[i] = osc(ph, 0, g); ph += inc; }
     }
     o->phase = ph;
 }
@@ -252,30 +430,48 @@ bool fm_voice_render(fm_voice_t *v, float *out)
     const uint8_t *patch = v->patch;
     const alg_t *a = &s_alg[patch[FM_ALG] & 31];
     const int fb = patch[FM_FB] & 7;
-    const float fbk = fb ? exp2f((float)(fb - 8)) * 0.5f : 0.0f;   /* on the sum of the last two outputs */
-    float g0[FM_OPS], g1[FM_OPS];
+    const int fbs = fb ? 9 - fb : 31;           /* feedback: the sum of the last two outputs, shifted down */
+
+    /* the LFO, the pitch envelope and the bend, for this block */
+    const float dl = lfo_delay(v);
+    const float lfo = s_lfo.value;
+    const int pms = s_pms[patch[FM_LPMS] & 7];
+    float pmd = s_lfo.pmd * dl;
+    if (s_lfo.wheel > pmd) pmd = s_lfo.wheel;   /* the wheel: as if the depth were turned up */
+    const float vib = pmd * (float)pms * (lfo - 0.5f) * (1.0f / 32768.0f);   /* octaves */
+    penv_run(&v->penv, patch, FM_BLOCK);
+    const float ratio = v->bend * exp2f(v->penv.level + vib);
+    const float amod = s_lfo.amd * dl * lfo * (1.0f / 127.0f);              /* 0..1 */
+
+    int32_t g0[FM_OPS], g1[FM_OPS];
+    bool sounding = v->held;
     for (int k = 0; k < FM_OPS; k++) {
         fm_op_t *o = &v->op[k];
+        const uint8_t *p = patch + fm_op_offset(k + 1, 0);
         g0[k] = o->gain;
-        env_run(&o->env, patch + fm_op_offset(k + 1, 0), FM_BLOCK);
-        g1[k] = o->gain = env_gain(&o->env);
+        env_run(&o->env, p, FM_BLOCK);
+        float level = o->env.level;
+        if (amod > 0.0f) level -= amod * s_ams[p[FM_OP_AMS] & 3];
+        g1[k] = o->gain = level_gain(level);
+        if (!p[FM_OP_MODE]) o->inc = to_inc(o->base_inc * ratio);
+        if ((a->carriers & (1u << k)) && (o->env.stage < 4 || g1[k] > 0)) sounding = true;
     }
 
-    static float buf[FM_OPS][FM_BLOCK];         /* static, off the audio task's small stack (one task renders) */
-    static float in[FM_BLOCK];
+    static int32_t buf[FM_OPS][FM_BLOCK];       /* static, off the audio task's small stack (one task renders) */
+    static int32_t in[FM_BLOCK];
     const int fo = a->fb_op - 1, fs = a->fb_src - 1;
     int done_to = FM_OPS;                       /* operators below this are still to do */
     if (fo != fs) {
         /* algorithms 4 and 6: feedback round a loop (6 -> 5 -> 4, or 6 -> 5), a sample at a time */
-        float d[FM_OPS];
+        int32_t d[FM_OPS], g[FM_OPS];
         uint32_t ph[FM_OPS];
-        for (int k = fs; k <= fo; k++) { d[k] = (g1[k] - g0[k]) * (1.0f / FM_BLOCK); ph[k] = v->op[k].phase; }
-        float y1 = v->fb1, y2 = v->fb2;
+        for (int k = fs; k <= fo; k++) { d[k] = (g1[k] - g0[k]) / FM_BLOCK; g[k] = g0[k]; ph[k] = v->op[k].phase; }
+        int32_t y1 = v->fb1, y2 = v->fb2;
         for (int i = 0; i < FM_BLOCK; i++) {
-            float x = (y1 + y2) * fbk;
+            int32_t x = (y1 + y2) >> fbs;
             for (int k = fo; k >= fs; k--) {
-                float g = g0[k] + d[k] * (float)(i + 1);
-                x = op_sample(ph[k], x) * g;
+                g[k] += d[k];
+                x = osc(ph[k], x, g[k]);
                 ph[k] += v->op[k].inc;
                 buf[k][i] = x;
             }
@@ -284,13 +480,12 @@ bool fm_voice_render(fm_voice_t *v, float *out)
         }
         v->fb1 = y1; v->fb2 = y2;
         for (int k = fs; k <= fo; k++) v->op[k].phase = ph[k];
-        for (int k = fo + 1; k < FM_OPS; k++) op_block(&v->op[k], NULL, buf[k], g0[k], g1[k]);  /* none, in 4 and 6 */
         done_to = fs;
     }
     for (int k = done_to - 1; k >= 0; k--) {
         fm_op_t *o = &v->op[k];
         const unsigned m = a->mods[k];
-        const float *src = NULL;
+        const int32_t *src = NULL;
         if (m) {
             if (!(m & (m - 1))) src = buf[__builtin_ctz(m)];   /* one modulator: its output as it is */
             else {
@@ -302,13 +497,13 @@ bool fm_voice_render(fm_voice_t *v, float *out)
         }
         if (k == fo && fb) {                    /* feeding back on itself, a sample at a time */
             uint32_t ph = o->phase;
-            float y1 = v->fb1, y2 = v->fb2;
-            const float dg = (g1[k] - g0[k]) * (1.0f / FM_BLOCK);
-            float g = g0[k];
+            int32_t y1 = v->fb1, y2 = v->fb2;
+            const int32_t dg = (g1[k] - g0[k]) / FM_BLOCK;
+            int32_t g = g0[k];
             for (int i = 0; i < FM_BLOCK; i++) {
                 g += dg;
-                float x = (y1 + y2) * fbk + (src ? src[i] : 0.0f);
-                float y = op_sample(ph, x) * g;
+                int32_t x = ((y1 + y2) >> fbs) + (src ? src[i] : 0);
+                int32_t y = osc(ph, x, g);
                 ph += o->inc;
                 y2 = y1;
                 y1 = y;
@@ -319,12 +514,15 @@ bool fm_voice_render(fm_voice_t *v, float *out)
         } else op_block(o, src, buf[k], g0[k], g1[k]);
     }
 
-    bool sounding = v->held;
-    for (int k = 0; k < FM_OPS; k++) {
-        if (!(a->carriers & (1u << k))) continue;
-        for (int i = 0; i < FM_BLOCK; i++) out[i] += buf[k][i] * FM_CARRIER_GAIN;
-        if (v->op[k].env.stage < 4 || g1[k] > 1e-4f) sounding = true;
-    }
+    /* the carriers, mixed: 2^24 to a cycle of amplitude, so one at full level is 2 << 24 */
+    static int32_t mix[FM_BLOCK];
+    memset(mix, 0, sizeof(mix));
+    for (int k = 0; k < FM_OPS; k++)
+        if ((a->carriers & (1u << k)) && (g0[k] || g1[k]))
+            for (int i = 0; i < FM_BLOCK; i++) mix[i] += buf[k][i];
+    const float scale = FM_CARRIER_GAIN / 16777216.0f;
+    for (int i = 0; i < FM_BLOCK; i++) out[i] += (float)mix[i] * scale;
+
     if (!sounding) v->active = false;
     return sounding;
 }
