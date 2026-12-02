@@ -3,9 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /*
- * The patch banks to choose from (step 3). Bank 0 is the built-in sounds; after it come the .syx
- * files on the microSD card, sorted by name: those at the top of the card, in /sienna, and in
- * folders inside /sienna (one level down).
+ * The patch banks to choose from (step 3). Bank 0 is the built-in sounds; after it come the banks
+ * on the microSD card, sorted by name, from .syx files at the top of the card, in /sienna, and in
+ * folders inside /sienna (one level down):
+ *   - a .syx file holding a 32-voice bank is a bank, named after the file ("Brass/ROM2A");
+ *   - the .syx files of single voices in a folder make one bank together, named after the folder
+ *     ("Organ"), their voices sorted by file name; 32 to a bank, so a folder of more makes
+ *     "Organ (1)", "Organ (2)" and so on. Single voices directly in /sienna are "Single voices", and
+ *     at the top of the card, "Card".
  *
  * The card stays mounted once a scan has found it, so moving between banks is quick. If a read
  * fails (the card taken out and put back, say), the card is mounted again and the read tried once

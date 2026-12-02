@@ -149,6 +149,52 @@ int main(void)
     remove(SD_ROOT "/ROM1A.syx");                                /* gone since the scan */
     CHECK(!bank_load(2, &b));
     printf("missing bank: %s\n", b.problem);
+    /* ---- folders of single voices: one bank per folder, 32 at a time, voices sorted by file */
+    if (system("rm -rf " SD_ROOT " && mkdir -p " SD_ROOT "/sienna/Organ " SD_ROOT "/sienna/Piano")) printf("FAIL: folders\n");
+    {
+        char p[256];
+        static const char *org[3] = { "E.ORGAN 2A", "E.ORGAN 1A", "e.organ 1B" };    /* sorted: 1A, 1B, 2A */
+        for (int k = 0; k < 3; k++) {
+            memcpy(one + 6, V[k], FM_VOICE_SIZE);
+            snprintf(p, sizeof p, SD_ROOT "/sienna/Organ/%s.syx", org[k]);
+            write_file(p, one, sizeof(one));
+        }
+        write_file(SD_ROOT "/sienna/Organ/Full bank.syx", file, SYX_BANK_FILE);   /* a bank there too */
+        write_file(SD_ROOT "/sienna/Organ/bad.syx", junk, 100);                    /* small, but not a voice */
+        for (int k = 0; k < 40; k++) {                                              /* more than 32 */
+            memcpy(one + 6, V[k % 32], FM_VOICE_SIZE);
+            snprintf(p, sizeof p, SD_ROOT "/sienna/Piano/P%02d.syx", k);
+            write_file(p, one, sizeof(one));
+        }
+        write_file(SD_ROOT "/sienna/PERC.syx", one, sizeof(one));                    /* in /sienna itself */
+        write_file(SD_ROOT "/TOP.syx", one, sizeof(one));                            /* at the top */
+    }
+    s_card = true;
+    n = bank_scan(msg, sizeof(msg));
+    printf("scan with folders: %s\n", msg);
+    for (int i = 0; i < bank_count(); i++) printf("  %d  %-20s %s\n", i, bank_name(i), bank_path(i));
+    CHECK(bank_count() == 7);
+    int org = -1, full = -1, p1 = -1, p2 = -1, sv = -1, top = -1;
+    for (int i = 1; i < bank_count(); i++) {
+        if (!strcmp(bank_name(i), "Organ")) org = i;
+        if (!strcmp(bank_name(i), "Organ/Full bank")) full = i;
+        if (!strcmp(bank_name(i), "Piano (1)")) p1 = i;
+        if (!strcmp(bank_name(i), "Piano (2)")) p2 = i;
+        if (!strcmp(bank_name(i), "Single voices")) sv = i;
+        if (!strcmp(bank_name(i), "Card")) top = i;
+    }
+    CHECK(org > 0 && full > 0 && p1 > 0 && p2 > 0 && sv > 0 && top > 0);
+    CHECK(bank_load(org, &b) && b.voices == 3);
+    CHECK(!memcmp(b.voice[0], V[1], FM_VOICE_SIZE) && !memcmp(b.voice[1], V[2], FM_VOICE_SIZE) && !memcmp(b.voice[2], V[0], FM_VOICE_SIZE));
+    printf("Organ: %d voices, \"%s\"\n", b.voices, b.problem);
+    CHECK(strstr(b.problem, "1 file") != NULL);                                     /* bad.syx */
+    CHECK(bank_load(full, &b) && b.voices == 32);
+    CHECK(bank_load(p1, &b) && b.voices == 32 && !memcmp(b.voice[0], V[0], FM_VOICE_SIZE));
+    CHECK(bank_load(p2, &b) && b.voices == 8 && !memcmp(b.voice[0], V[0], FM_VOICE_SIZE));   /* P32 is V[0] */
+    CHECK(bank_load(sv, &b) && b.voices == 1);
+    CHECK(bank_load(top, &b) && b.voices == 1);
+    CHECK(bank_find("sienna/Piano/*1") == p2 && bank_find("sienna/Organ/*0") == org);
+
     s_card = false;
     CHECK(bank_scan(msg, sizeof(msg)) == 0 && bank_count() == 1);
     printf("no card: %s\n", msg);
