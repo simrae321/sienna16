@@ -467,7 +467,7 @@ static void FM_HOT op_block(fm_op_t *o, const int32_t *in, int32_t *out, int32_t
     o->phase = ph;
 }
 
-bool fm_voice_render(fm_voice_t *v, float *out)
+bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict left, float *restrict right, float gl, float gr)
 {
     if (!v->active) return false;
     const uint8_t *patch = v->patch;
@@ -570,11 +570,21 @@ bool fm_voice_render(fm_voice_t *v, float *out)
         if ((a->carriers & (1u << k)) && (g0[k] || g1[k]))
             for (int i = 0; i < FM_BLOCK; i++) mix[i] += buf[k][i];
     const float scale = FM_CARRIER_GAIN / 16777216.0f;
-    for (int i = 0; i < FM_BLOCK; i++) out[i] += (float)mix[i] * scale;
+    if (left) {                                 /* placed left and right too (the stereo spread) */
+        for (int i = 0; i < FM_BLOCK; i++) {
+            const float x = (float)mix[i] * scale;
+            out[i] += x;
+            left[i] += gl * x;
+            right[i] += gr * x;
+        }
+    } else
+        for (int i = 0; i < FM_BLOCK; i++) out[i] += (float)mix[i] * scale;
 
     if (!sounding) v->active = false;
     return sounding;
 }
+
+bool fm_voice_render(fm_voice_t *v, float *out) { return fm_voice_render_pan(v, out, NULL, NULL, 0, 0); }
 
 /* ------------------------------------------------------------ patches */
 void fm_patch_name(const uint8_t *patch, char *out, int cap)

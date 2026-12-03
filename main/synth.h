@@ -48,6 +48,7 @@ enum {
     SET_DLY_LEVEL, SET_DLY_TIME, SET_DLY_FB,
     SET_REV_LEVEL, SET_REV_TIME, SET_REV_TONE,
     SET_CLICK_GUARD,                                /* 0: off; otherwise on */
+    SET_WIDTH,                                      /* the stereo spread by key: 0 is mono (last, so older saved settings still load) */
     SET_COUNT
 };
 void synth_set(int id, int v);

@@ -137,6 +137,8 @@ float fm_lfo_hz(int speed);                             /* speed 0..99, for the 
 
 /* Add FM_BLOCK samples to out. Returns false once the voice has finished (and sets active false). */
 bool fm_voice_render(fm_voice_t *v, float *out);
+/* The same, and also adds it times gl to left and times gr to right (the synth's stereo spread). */
+bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict left, float *restrict right, float gl, float gr);
 
 /* A carrier at full level, as a sample (each voice is this much at most per carrier). */
 #define FM_CARRIER_GAIN (1.0f / 32.0f)

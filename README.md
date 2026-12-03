@@ -10,7 +10,9 @@ tremolo; the mod wheel adds vibrato) and the pitch envelope. It plays DX7 patch 
 from the microSD card, chosen on the screen or by program change, as well as eight built-in sounds.
 After the voices come a chorus, a ping-pong delay and a plate reverb, and three macros (Brightness,
 Attack, Release) that work on any patch; the KeyLab's knobs 1-9 set them. A look-ahead limiter keeps
-16 loud notes clean, and a click guard smooths the very fastest envelopes.
+16 loud notes clean, and a click guard smooths the very fastest envelopes. Notes are spread across
+the stereo field by key, low to the left and high to the right; Width on the Effects page sets how far
+(0 is mono).
 
 **Editing:** the Edit button opens a patch editor: the algorithm drawn (tap an operator to edit it),
 each operator's frequency, level, sensitivities, envelope (drag its points) and level scaling, the
