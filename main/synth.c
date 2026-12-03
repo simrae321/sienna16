@@ -57,12 +57,34 @@ static const set_def_t s_def[SET_COUNT] = {
     [SET_REV_TIME]    = { "Reverb time",   17, 60 },   /* 1.6 s */
     [SET_REV_TONE]    = { "Reverb tone",    0, 70 },   /* 4.7 kHz */
     [SET_CLICK_GUARD] = { "Click guard",    0, 127 },  /* on */
+    [SET_WIDTH]       = { "Stereo width",   0, 51 },   /* 40 %: a modest spread */
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
 static unsigned s_set_applied = ~0u;
 static bool s_fx_started;
 static float s_dsend, s_rsend, s_dsend_now, s_rsend_now;
+
+/* The stereo spread: each note's gains to the left and right, by where its key is. Width 100 % puts
+ * the ends of a 49-key keyboard (C2 and C6, two octaves either side of middle C) hard left and right;
+ * notes beyond them stay there. Constant power, with the middle at 1 to each side, as the mono mix was. */
+#define PAN_SPAN 24.0f
+static float s_pan[128][2];
+static int s_pan_width = -1;
+
+static void set_pan(int width)
+{
+    if (width == s_pan_width) return;
+    s_pan_width = width;
+    const float w = width / 127.0f;
+    for (int n = 0; n < 128; n++) {
+        float p = (n - 60) / PAN_SPAN;
+        p = (p < -1.0f ? -1.0f : p > 1.0f ? 1.0f : p) * w;          /* -1 left .. 1 right */
+        const float a = (p + 1.0f) * 0.78539816f;                   /* 0 .. pi/2 */
+        s_pan[n][0] = 1.41421356f * cosf(a);
+        s_pan[n][1] = 1.41421356f * sinf(a);
+    }
+}
 
 int synth_default(int id) { return id >= 0 && id < SET_COUNT ? s_def[id].initial : 0; }
 const char *synth_set_name(int id) { return id >= 0 && id < SET_COUNT ? s_def[id].name : ""; }
@@ -124,6 +146,7 @@ static void apply_settings(void)
     s_set_applied = c;
     fm_macros(bright_steps(), speed_q(SET_ATTACK), speed_q(SET_RELEASE));
     fm_click_guard(s_set[SET_CLICK_GUARD] != 0);
+    set_pan(s_set[SET_WIDTH]);
     s_dsend = send_taper(SET_DLY_LEVEL);
     s_rsend = send_taper(SET_REV_LEVEL);
     fx_params_t p = { x01(SET_CHORUS), expo(SET_CHORUS_RATE, 0.1f, 5.0f), expo(SET_DLY_TIME, 0.02f, FX_DELAY_MAX_S),
@@ -379,12 +402,17 @@ void synth_render(float *L, float *R, int n)
     }
     s_gain_to = master_gain(s_master);
     int active = 0;
-    static float mono[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];   /* (static: the audio task's stack is small) */
+    static float mono[FM_BLOCK], left[FM_BLOCK], right[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];   /* (static: the audio task's stack is small) */
     for (int k = 0; k + FM_BLOCK <= n; k += FM_BLOCK) {
         memset(mono, 0, sizeof(mono));
+        memset(left, 0, sizeof(left));
+        memset(right, 0, sizeof(right));
         fm_lfo_block();
-        for (int i = 0; i < SYNTH_VOICES; i++)
-            if (s_v[i].fm.active) fm_voice_render(&s_v[i].fm, mono);
+        for (int i = 0; i < SYNTH_VOICES; i++) {     /* each voice placed by its key (the stereo spread) */
+            if (!s_v[i].fm.active) continue;
+            const float *g = s_pan[s_v[i].fm.note & 127];
+            fm_voice_render_pan(&s_v[i].fm, mono, left, right, g[0], g[1]);
+        }
         /* the volume, then what goes to the delay and the reverb (their sends glide across the block) */
         const float d0 = s_dsend_now, dd = (s_dsend - d0) / FM_BLOCK, r0 = s_rsend_now, dr = (s_rsend - r0) / FM_BLOCK;
         s_dsend_now = s_dsend;
@@ -392,10 +420,12 @@ void synth_render(float *L, float *R, int n)
         for (int i = 0; i < FM_BLOCK; i++) {
             s_gain += (s_gain_to - s_gain) * 0.002f;    /* about 10 ms */
             mono[i] *= s_gain;
-            ds[i] = mono[i] * (d0 + dd * (float)i);
+            left[i] *= s_gain;
+            right[i] *= s_gain;
+            ds[i] = mono[i] * (d0 + dd * (float)i);     /* (the delay and reverb take the sound unpanned) */
             rs[i] = mono[i] * (r0 + dr * (float)i);
         }
-        const fx_in_t in = { mono, NULL, NULL, ds, rs };
+        const fx_in_t in = { mono, left, right, ds, rs };
         fx_process(&in, 1, L + k, R + k, FM_BLOCK);     /* chorus, delay, reverb: stereo out */
     }
     for (int i = 0; i < SYNTH_VOICES; i++) active += s_v[i].fm.active;

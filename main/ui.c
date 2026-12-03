@@ -753,7 +753,9 @@ static void fx_open(lv_event_t *e)
     fx_control(s_fxpage, SET_REV_LEVEL, "Level", c3, y0 + 30);
     fx_control(s_fxpage, SET_REV_TIME, "Time", c3, y0 + 30 + row);
     fx_control(s_fxpage, SET_REV_TONE, "Tone", c3, y0 + 30 + 2 * row);
-    lv_obj_t *n = kit_text(s_fxpage, c3, y0 + 30 + 3 * row + 4, &lv_font_montserrat_16, C_DIM,
+    fx_heading(s_fxpage, c3, y0 + 30 + 3 * row + 8, "STEREO: LOW NOTES LEFT, HIGH RIGHT");
+    fx_control(s_fxpage, SET_WIDTH, "Width", c3, y0 + 30 + 3 * row + 38);
+    lv_obj_t *n = kit_text(s_fxpage, c3, y0 + 30 + 4 * row + 50, &lv_font_montserrat_16, C_DIM,
                        "#1 to #9: the KeyLab's knobs.\nThe delay and reverb are sends:\nturned down, their tails ring on.");
     lv_obj_set_style_text_line_space(n, 6, 0);
 }

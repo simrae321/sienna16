@@ -28,6 +28,7 @@ static float run(int blocks)                    /* the loudest sample */
     }
     return pk;
 }
+static void run2(int blocks) { for (int b = 0; b < blocks; b++) synth_render(L, R, 64); }   /* stereo allowed */
 static double freq(int blocks)                  /* by counting upward zero crossings */
 {
     int z = 0;
@@ -42,6 +43,8 @@ static double freq(int blocks)                  /* by counting upward zero cross
 int main(void)
 {
     synth_init(48000);
+    CHECK(synth_get(SET_WIDTH) == 51);           /* the stereo spread is on by default ... */
+    synth_set(SET_WIDTH, 0);                    /* ... and these tests want it off: at 0 the left and right must be identical */
     CHECK(run(10) == 0);
     CHECK(synth_active_voices() == 0);
 
@@ -149,6 +152,7 @@ int main(void)
         uint8_t init[FM_VOICE_SIZE];
         fm_init_voice(init);
         synth_init(48000);
+        synth_set(SET_WIDTH, 0);                        /* (mono: these tests want left = right) */
         while (!synth_set_patch(init)) run(1);
         run(2);
         msg(0, 0xB0, 7, 127);
@@ -176,6 +180,7 @@ int main(void)
         uint8_t init[FM_VOICE_SIZE];
         fm_init_voice(init);
         synth_init(48000);
+        synth_set(SET_WIDTH, 0);                        /* (mono: these tests want left = right) */
         while (!synth_set_patch(init)) run(1);
         msg(0, 0xB0, 7, 127);
         on(69, 100);
@@ -206,6 +211,43 @@ int main(void)
         CHECK(run(10) < 1e-3f);
         off(69);
         run(100);
+    }
+
+    /* the stereo spread: low notes to the left, high to the right, middle C in the middle at the
+     * level it had in mono; the delay and reverb off */
+    {
+        static const struct { int note; float lo, hi; } want[] = {   /* right/left level ratio, in dB */
+            { 60, -0.01f, 0.01f },              /* middle C: the middle */
+            { 36, -999.0f, -60.0f },            /* C2: hard left */
+            { 84, 60.0f, 999.0f },              /* C6: hard right */
+            { 72, 2.0f, 12.0f },                /* C5: a little right */
+        };
+        synth_set(SET_DLY_LEVEL, 0);
+        synth_set(SET_REV_LEVEL, 0);
+        synth_set(SET_CHORUS, 0);
+        float mono_c = 0;
+        for (int w = 0; w < 3; w++) {
+            const int width = w == 0 ? 0 : w == 1 ? 51 : 127;
+            synth_set(SET_WIDTH, width);
+            for (int t = 0; t < 4; t++) {
+                if (w == 0 && t > 0) break;
+                on(want[t].note, 100);
+                double el = 0, er = 0;
+                for (int b = 0; b < 200; b++) {
+                    synth_render(L, R, 64);
+                    for (int i = 0; i < 64; i++) { el += (double)L[i] * L[i]; er += (double)R[i] * R[i]; }
+                }
+                off(want[t].note);
+                run2(400);
+                const float db = 10.0f * log10f((float)((er + 1e-30) / (el + 1e-30)));
+                if (w == 0) { mono_c = (float)el; CHECK(fabsf(db) < 0.001f); continue; }
+                printf("width %3d, note %d: right is %+.1f dB on the left\n", width, want[t].note, (double)db);
+                if (t == 0) CHECK(fabsf((float)el / mono_c - 1.0f) < 0.01f);   /* middle C: as loud as in mono */
+                if (width == 127) CHECK(db > want[t].lo && db < want[t].hi);
+                else if (t == 1) CHECK(db < -1.0f && db > -12.0f);              /* the default: some spread, not hard */
+            }
+        }
+        synth_set(SET_WIDTH, 0);
     }
 
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);

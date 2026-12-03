@@ -30,6 +30,7 @@ static void run(double secs)                    /* render, keeping what's heard 
 static void fresh(const uint8_t *patch)         /* a clean start: defaults, silence */
 {
     synth_init(FS);
+    synth_set(SET_WIDTH, 0);                        /* (mono: these tests compare the two sides) */
     while (!synth_set_patch(patch)) run(1.0 / 750);
     msg(0xB0, 7, 127);
     run(0.5);
