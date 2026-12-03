@@ -816,6 +816,7 @@ void editor_open(uint8_t *voice, const editor_hooks_t *hooks)
     s_hooks = *hooks;
     s_comparing = false;
     s_pending = NULL;
+    s_op_head = NULL;                               /* (deleted with the last editor page; build_tab makes a new one) */
     s_slot = -1;
     if (s_op < 1 || s_op > 6) s_op = 1;
     s_page = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
