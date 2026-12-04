@@ -8,9 +8,9 @@ ESP32-P4-WIFI6-Touch-LCD-7B**. You play it from any class-compliant USB MIDI key
 feedback, the envelopes, velocity sensitivity, keyboard level and rate scaling, the LFO (vibrato and
 tremolo; the mod wheel adds vibrato) and the pitch envelope. It plays DX7 patch banks (`.syx` files)
 from the microSD card, chosen on the screen or by program change, as well as eight built-in sounds.
-After the voices come a chorus, a ping-pong delay and a plate reverb. Eight macros (Brightness,
+After the voices come a chorus, a ping-pong delay and a plate reverb. Eight sound controls (Brightness,
 Attack, Release, Decay, Vibrato, Vibrato speed, Detune, Velocity) work on any patch. The KeyLab's knobs
-1-9 set the macros and the stereo width, faders 1-8 the effects, and fader 9 the volume. A look-ahead limiter keeps
+1-9 set the sound controls and the stereo width, faders 1-8 the effects, and fader 9 the volume. A look-ahead limiter keeps
 16 loud notes clean, and a click guard smooths the very fastest envelopes. Notes are spread across
 the stereo field by key, low to the left and high to the right; Width on the Effects page sets how far
 (0 is mono).

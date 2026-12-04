@@ -780,12 +780,12 @@ static void fx_open(lv_event_t *e)
     if (s_fxpage) return;
     s_fxpage = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
     lv_obj_add_flag(s_fxpage, LV_OBJ_FLAG_CLICKABLE);       /* nothing underneath is touched */
-    lv_obj_t *t = kit_text(s_fxpage, 16, 16, &lv_font_montserrat_28, C_ACCENT, "EFFECTS & MACROS");
+    lv_obj_t *t = kit_text(s_fxpage, 16, 16, &lv_font_montserrat_28, C_ACCENT, "SOUND & EFFECTS");
     lv_obj_set_style_text_letter_space(t, 2, 0);
     kit_text(s_fxpage, 380, 24, &lv_font_montserrat_16, C_DIM, "The same for every patch");
     kit_button(s_fxpage, 1024 - 12 - 120, 10, 120, 44, "Done", fx_close, NULL);
     const int c1 = 16, c2 = 268, c3 = 520, c4 = 772, y0 = 76, row = 70;
-    fx_heading(s_fxpage, c1, y0, "MACROS: CENTRE IS AS THE PATCH");
+    fx_heading(s_fxpage, c1, y0, "SHAPE: CENTRE IS AS THE PATCH");
     fx_control(s_fxpage, SET_BRIGHT, "Brightness", c1, y0 + 30);
     fx_control(s_fxpage, SET_ATTACK, "Attack", c1, y0 + 30 + row);
     fx_control(s_fxpage, SET_RELEASE, "Release", c1, y0 + 30 + 2 * row);
