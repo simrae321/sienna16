@@ -78,6 +78,9 @@ static const set_def_t s_def[SET_COUNT] = {
     [SET_REV_TIME]    = { "Reverb time",   82, 60 },   /* fader 7; 1.6 s */
     [SET_REV_TONE]    = { "Reverb tone",   83, 70 },   /* fader 8; 4.7 kHz */
     [SET_CLICK_GUARD] = { "Click guard",    0, 127 },  /* on */
+    [SET_LVL_KEYS]    = { "Keys level",     0, 100 },  /* 0 dB */
+    [SET_LVL_LOOP]    = { "Loop level",     0, 100 },
+    [SET_LVL_STEPS]   = { "Steps level",    0, 100 },
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
@@ -131,6 +134,8 @@ static float vibrato_cents(void) { float x = x01(SET_VIBRATO); return 60.0f * x 
 static float vib_speed(void) { return exp2f((float)(s_set[SET_VIB_SPEED] - 64) / 32.0f); }    /* x0.25 .. x4 */
 static float detune_cents(void) { return 12.0f * x01(SET_DETUNE); }                           /* 0 .. 12 cents */
 static float velocity_mul(void) { return (float)s_set[SET_VELOCITY] / 64.0f; }                /* x0 .. x2 */
+static float part_gain(int id) { float x = s_set[id] / 100.0f; return x * x; }                  /* 100: x1; 127: +4 dB; 50: -12 dB */
+static float s_pg[SYNTH_PARTS], s_pg_now[SYNTH_PARTS];  /* the parts' gains: wanted, and at the end of the last block */
 
 void synth_set_text(int id, char *b, int cap)
 {
@@ -180,6 +185,13 @@ void synth_set_text(int id, char *b, int cap)
     case SET_REV_TIME: snprintf(b, (size_t)cap, "%.1f s", (double)expo(id, 0.3f, 10.0f)); break;
     case SET_REV_TONE: snprintf(b, (size_t)cap, "%.1f kHz", (double)(expo(id, 1200.0f, 12000.0f) / 1000.0f)); break;
     case SET_CLICK_GUARD: snprintf(b, (size_t)cap, "%s", s_set[id] ? "on" : "off"); break;
+    case SET_LVL_KEYS: case SET_LVL_LOOP: case SET_LVL_STEPS: {
+        const float db = 20.0f * log10f(part_gain(id) + 1e-9f);
+        if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
+        else if (db > -0.5f && db < 0.5f) snprintf(b, (size_t)cap, "0 dB");
+        else snprintf(b, (size_t)cap, "%+.0f dB", (double)db);
+        break;
+    }
     default:
         if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
         else snprintf(b, (size_t)cap, "%.0f %%", (double)(100.0f * x01(id)));
@@ -230,6 +242,7 @@ static void apply_settings(void)
     fm_play_macros(speed_q(SET_DECAY), vibrato_cents(), vib_speed(), detune_cents(), velocity_mul());
     fm_click_guard(s_set[SET_CLICK_GUARD] != 0);
     set_pan(s_set[SET_WIDTH]);
+    for (int pt = 0; pt < SYNTH_PARTS; pt++) s_pg[pt] = part_gain(SET_LVL_KEYS + pt);
     s_dsend = send_taper(SET_DLY_LEVEL);
     s_rsend = send_taper(SET_REV_LEVEL);
     fx_params_t p = { x01(SET_CHORUS), expo(SET_CHORUS_RATE, 0.1f, 5.0f), expo(SET_DLY_TIME, 0.02f, FX_DELAY_MAX_S),
@@ -281,6 +294,7 @@ void synth_init(float fs)
     s_set_applied = ~0u;
     apply_settings();
     s_dsend_now = s_dsend;
+    for (int pt = 0; pt < SYNTH_PARTS; pt++) s_pg_now[pt] = s_pg[pt];
     s_rsend_now = s_rsend;
     memset(s_lim_buf, 0, sizeof(s_lim_buf));
     s_lim_need = s_lim_gain = s_lim_least = 1.0f;
@@ -555,16 +569,36 @@ void synth_render(float *L, float *R, int n)
     }
     s_gain_to = master_gain(s_master);
     int active = 0;
-    static float mono[FM_BLOCK], left[FM_BLOCK], right[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];   /* (static: the audio task's stack is small) */
+    static float mono[FM_BLOCK], left[FM_BLOCK], right[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];
+    static float pm[SYNTH_PARTS][FM_BLOCK], pl[SYNTH_PARTS][FM_BLOCK], pr[SYNTH_PARTS][FM_BLOCK];   /* (static: the audio task's stack is small) */
     for (int k = 0; k + FM_BLOCK <= n; k += FM_BLOCK) {
         memset(mono, 0, sizeof(mono));
         memset(left, 0, sizeof(left));
         memset(right, 0, sizeof(right));
         for (int pt = 0; pt < SYNTH_PARTS; pt++) fm_lfo_block_of(&s_part[pt].lfo);
-        for (int i = 0; i < SYNTH_VOICES; i++) {     /* each voice placed by its key (the stereo spread) */
+        unsigned used = 0;                              /* each part's voices into its own mix ... */
+        for (int i = 0; i < SYNTH_VOICES; i++) {
             if (!s_v[i].fm.active) continue;
-            const float *g = s_pan[s_v[i].fm.note & 127];
-            fm_voice_render_pan(&s_v[i].fm, mono, left, right, g[0], g[1]);
+            const int pt = s_v[i].part;
+            if (!(used & (1u << pt))) {
+                used |= 1u << pt;
+                memset(pm[pt], 0, sizeof(pm[pt]));
+                memset(pl[pt], 0, sizeof(pl[pt]));
+                memset(pr[pt], 0, sizeof(pr[pt]));
+            }
+            const float *g = s_pan[s_v[i].fm.note & 127];   /* (placed by its key: the stereo spread) */
+            fm_voice_render_pan(&s_v[i].fm, pm[pt], pl[pt], pr[pt], g[0], g[1]);
+        }
+        for (int pt = 0; pt < SYNTH_PARTS; pt++) {      /* ... then mixed at the part's level (gliding across the block) */
+            const float g0 = s_pg_now[pt], dg = (s_pg[pt] - g0) / FM_BLOCK;
+            s_pg_now[pt] = s_pg[pt];
+            if (!(used & (1u << pt))) continue;
+            for (int i = 0; i < FM_BLOCK; i++) {
+                const float g = g0 + dg * (float)i;
+                mono[i] += pm[pt][i] * g;
+                left[i] += pl[pt][i] * g;
+                right[i] += pr[pt][i] * g;
+            }
         }
         /* the volume, then what goes to the delay and the reverb (their sends glide across the block) */
         const float d0 = s_dsend_now, dd = (s_dsend - d0) / FM_BLOCK, r0 = s_rsend_now, dr = (s_rsend - r0) / FM_BLOCK;
