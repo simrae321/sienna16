@@ -268,7 +268,10 @@ void steps_ui_tick(void)
         s_clear_armed = 0;
         lv_label_set_text(lv_obj_get_child(s_clear, 0), "Clear");
     }
-    if (ch == s_shown && pos == s_shown_pos && lst.state == s_shown_tr) return;
+    static int bpm_shown = -1;                  /* (the tempo can change elsewhere: the Loop page, the KeyLab's Tap) */
+    const int bpm = (int)(looper_tempo() + 0.5f);
+    if (ch == s_shown && pos == s_shown_pos && lst.state == s_shown_tr && bpm == bpm_shown) return;
+    bpm_shown = bpm;
     s_shown = ch;
     s_shown_pos = pos;
     s_shown_tr = lst.state;
