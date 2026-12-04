@@ -22,6 +22,7 @@
 #include "editor.h"
 #include "loop_ui.h"
 #include "steps_ui.h"
+#include "looper.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -88,6 +89,9 @@ typedef struct {
     unsigned changes;                           /* goes up with every message */
     int enc;                                    /* the main encoder's steps since the screen looked (+ clockwise) */
     unsigned enc_press;                         /* and its presses */
+    unsigned tr_play, tr_stop, tr_rec, tr_metro;   /* the transport buttons' presses since the screen looked */
+    uint32_t taps[4];                           /* Tap: when the last few came (ms), oldest first ... */
+    unsigned ntaps;                             /* ... and how many since the screen looked */
     midi_msg_t last;                            /* the last controller or program change, on any port ... */
     unsigned last_n;                            /* ... and how many there have been (for the readout) */
 } mon_t;
@@ -95,8 +99,27 @@ typedef struct {
 /* The KeyLab's main encoder (in its Arturia mode): turning sends CC 114 relative to 64, pressing CC 115 */
 #define ENC_CC 114
 #define ENC_PRESS_CC 115
+/* and its transport buttons (Arturia mode), each sending 127 when pressed */
+#define TR_STOP_CC 20
+#define TR_PLAY_CC 21
+#define TR_REC_CC 22
+#define TR_TAP_CC 23
+#define TR_METRO_CC 27
 
 static mon_t s_m;                               /* written by the USB task, under the lock */
+
+/* The KeyLab's transport buttons: the loop recorder's (and so the steps') transport, wherever the screen is */
+static void transport_buttons(const mon_t *m)
+{
+    loop_status_t st;
+    looper_status(&st);
+    bool stopped = st.state == LOOP_STOPPED;
+    if (m->tr_stop && !stopped) { looper_play_stop(); stopped = true; }   /* Stop: only ever stops */
+    else if (m->tr_play && stopped) { looper_play_stop(); stopped = false; }   /* Play: only ever starts */
+    if (m->tr_rec) looper_record();             /* Record: as the Loop page's button */
+    if (m->tr_metro & 1) looper_set_metronome(!looper_metronome());
+    for (unsigned i = 0; i < m->ntaps; i++) loop_ui_tap(m->taps[i]);
+}
 
 void ui_midi(const midi_msg_t *m)
 {
@@ -124,6 +147,14 @@ void ui_midi(const midi_msg_t *m)
         else if (m->d1 == 120 || m->d1 == 123) memset(s_m.vel, 0, sizeof(s_m.vel));
         else if (m->d1 == ENC_CC) s_m.enc += m->d2 - 64;            /* relative: 65 one step on, 63 one back */
         else if (m->d1 == ENC_PRESS_CC && m->d2 >= 64) s_m.enc_press++;
+        else if (m->d2 >= 64 && m->d1 == TR_PLAY_CC) s_m.tr_play++;
+        else if (m->d2 >= 64 && m->d1 == TR_STOP_CC) s_m.tr_stop++;
+        else if (m->d2 >= 64 && m->d1 == TR_REC_CC) s_m.tr_rec++;
+        else if (m->d2 >= 64 && m->d1 == TR_METRO_CC) s_m.tr_metro++;
+        else if (m->d2 >= 64 && m->d1 == TR_TAP_CC) {     /* the time now: the screen may look a little later */
+            if (s_m.ntaps == 4) { memmove(s_m.taps, s_m.taps + 1, 3 * sizeof(s_m.taps[0])); s_m.ntaps = 3; }
+            s_m.taps[s_m.ntaps++] = lv_tick_get();
+        }
         s_m.cc[m->d1 & 127] = m->d2;               /* for the editor: knobs and faders */
         s_m.cc_moved[(m->d1 & 127) >> 5] |= 1u << (m->d1 & 31);
         break;
@@ -896,7 +927,10 @@ static void refresh(lv_timer_t *t)
     memset(s_m.cc_moved, 0, sizeof(s_m.cc_moved));
     s_m.enc = 0;
     s_m.enc_press = 0;
+    s_m.tr_play = s_m.tr_stop = s_m.tr_rec = s_m.tr_metro = 0;
+    s_m.ntaps = 0;
     UNLOCK();
+    transport_buttons(&m);
     /* the knobs and faders, while the editor has them: the page's, or else (a knob) the effects' */
     if (editor_is_open())
         for (int c = 0; c < 128; c++) {

@@ -197,19 +197,20 @@ static void tempo_cb(lv_event_t *e)
     show_settings();
 }
 
-static void tap_cb(lv_event_t *e)               /* the tempo from the last few taps */
+void loop_ui_tap(uint32_t now)                  /* the tempo from the last few taps */
 {
-    (void)e;
-    const uint32_t now = lv_tick_get();
     if (s_ntaps && now - s_taps[s_ntaps - 1] > 2000) s_ntaps = 0;
     if (s_ntaps == 5) { memmove(s_taps, s_taps + 1, 4 * sizeof(s_taps[0])); s_ntaps = 4; }
     s_taps[s_ntaps++] = now;
     if (s_ntaps < 2) return;
     const float ms = (float)(s_taps[s_ntaps - 1] - s_taps[0]) / (float)(s_ntaps - 1);
+    if (ms < 1.0f) return;
     looper_set_tempo(60000.0f / ms);
     settings_changed();
     show_settings();
 }
+
+static void tap_cb(lv_event_t *e) { (void)e; loop_ui_tap(lv_tick_get()); }
 
 static void bars_cb(lv_event_t *e)
 {
@@ -417,8 +418,17 @@ void loop_ui_tick(void)
     }
     shown = st.state;
     shown_beat = st.beat;
-    uint8_t now[6];                             /* a setting changed from elsewhere (the Steps page's tempo) */
+    uint8_t now[6];                             /* a setting changed from elsewhere (the Steps page, the KeyLab) */
     settings_now(now);
+    static uint8_t page_set[6];
+    if (s_page && memcmp(now, page_set, sizeof(now))) {   /* ... and the page shows it */
+        memcpy(page_set, now, sizeof(now));
+        show_settings();
+        if (looper_metronome() != lv_obj_has_state(s_metro, LV_STATE_CHECKED)) {
+            if (looper_metronome()) lv_obj_add_state(s_metro, LV_STATE_CHECKED);
+            else lv_obj_remove_state(s_metro, LV_STATE_CHECKED);
+        }
+    }
     if (!s_dirty && memcmp(now, s_saved, sizeof(now))) settings_changed();
     if (s_dirty && lv_tick_elaps(s_dirty_at) > 3000) save();
 }
