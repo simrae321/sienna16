@@ -29,6 +29,11 @@ gives a bar of count-in; the first time round makes the loop, and Record while i
 on top. Undo takes off the last layer. A metronome clicks on every beat (louder on the bar), and
 notes can be quantised to eighths or sixteenths as they're recorded.
 
+**The step sequencer:** the Steps button opens 8 patterns of up to 16 steps (from Amber 16's): each
+step a note or a rest, accented or tied, with each pattern's own length, note length and swing. Notes
+go in from the keyboard (Rec) or with the edit buttons, and a key can transpose the pattern as it
+plays. It runs on the loop recorder's clock: the same tempo and Play/Stop, so steps and loops line up.
+
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
 2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes. *Done.*
@@ -37,7 +42,7 @@ notes can be quantised to eighths or sixteenths as they're recorded.
 5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb. *Done.*
 6. **The patch editor.** *Done,* with the KeyLab's knobs and faders following its pages.
 7. **The loop recorder and metronome.** *Done.*
-8. **Next:** a step sequencer (from Amber 16).
+8. **The step sequencer.** *Done.*
 
 ## Hardware
 - **The board:** Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4 revision 3 or later, 32 MB flash,
@@ -72,14 +77,16 @@ algorithms, feedback) and writes `patches.wav`, a demo of the built-in sounds.
 
 ```
 cd test
-cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c ../main/looper.c -lm -o fm_test
+cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c ../main/looper.c ../main/steps.c -lm -o fm_test
 ./fm_test
-cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/looper.c -lm -o synth_test
+cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/looper.c ../main/steps.c -lm -o synth_test
 ./synth_test
-cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c -lm -o fx_test
+cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c -lm -o fx_test
 ./fx_test
 cc -O2 -I../main looper_test.c ../main/looper.c -lm -o looper_test
 ./looper_test
+cc -O2 -I../main steps_test.c ../main/steps.c ../main/looper.c -lm -o steps_test
+./steps_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c -lm -o syx_test
 ./syx_test
 ```

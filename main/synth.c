@@ -10,6 +10,7 @@
 #include "fm.h"
 #include "fx.h"
 #include "looper.h"
+#include "steps.h"
 
 #define QLEN 256                                        /* a power of two */
 
@@ -245,6 +246,7 @@ void synth_init(float fs)
 {
     fm_init(fs);
     looper_init(fs);
+    steps_init();
     s_rate = fs;
     memset(s_v, 0, sizeof(s_v));
     s_qw = s_qr = 0;
@@ -470,13 +472,19 @@ void synth_render(float *L, float *R, int n)
     take_edits();
     apply_settings();                                   /* before the notes: they start with the settings as they are now */
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
-        if (s_q[s_qr & (QLEN - 1)].cable == 0) {        /* not the KeyLab's DAW port */
-            looper_input(&s_q[s_qr & (QLEN - 1)]);      /* (recorded, if the loop is recording) */
-            handle(&s_q[s_qr & (QLEN - 1)]);
+        const midi_msg_t *m = &s_q[s_qr & (QLEN - 1)];
+        if (m->cable == 0 && !steps_input(m)) {         /* not the KeyLab's DAW port, nor a key transposing the steps */
+            looper_input(m);                            /* (recorded, if the loop is recording) */
+            handle(m);
         }
         __atomic_store_n(&s_qr, s_qr + 1, __ATOMIC_RELEASE);
     }
     looper_block(n, handle);                            /* the loop: what's due in this block */
+    {
+        double from, to;                                /* the step sequencer, on the loop's clock */
+        const bool running = looper_transport(&from, &to);
+        steps_block(from, to, running, handle);
+    }
     s_gain_to = master_gain(s_master);
     int active = 0;
     static float mono[FM_BLOCK], left[FM_BLOCK], right[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];   /* (static: the audio task's stack is small) */

@@ -47,6 +47,9 @@ void looper_input(const midi_msg_t *m);                 /* the keyboard, as it's
 typedef void (*looper_emit_t)(const midi_msg_t *m);
 void looper_block(int frames, looper_emit_t emit);      /* what's due in this block, through emit */
 void looper_click(float *left, float *right, int frames);   /* the metronome, added to the output */
+/* The transport, for the step sequencer: where it was at the start and end of the last block, in ticks
+ * since it started (not wrapping round the loop); false while stopped or counting in. */
+bool looper_transport(double *from, double *to);
 
 /* any task: the transport */
 void looper_record(void);                               /* the Record button */

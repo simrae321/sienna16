@@ -21,6 +21,7 @@
 #include "syx.h"
 #include "editor.h"
 #include "loop_ui.h"
+#include "steps_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -886,6 +887,7 @@ static void refresh(lv_timer_t *t)
     fx_follow();                                    /* the knobs, and keeping the effects */
     strip_fade();
     loop_ui_tick();                                 /* the loop: its button, its page, its settings */
+    steps_ui_tick();                                /* the steps: the same */
     mon_t m;
     LOCK();
     if (s_m.changes == seen) { UNLOCK(); return; }
@@ -1009,6 +1011,7 @@ void ui_start(void)
 
     fx_load();                                      /* the effects and macros as they were left */
     loop_ui_load();                                 /* and the loop's settings */
+    steps_ui_load();                                /* and the step patterns */
     s_fx_seen = s_fx_saved = synth_settings_changed();
     ui_lock(-1);
     lv_obj_t *scr = lv_screen_active();
@@ -1024,7 +1027,7 @@ void ui_start(void)
     lv_obj_t *v = kit_text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    kit_text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 7: the loop recorder.");
+    steps_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120 - 10 - 120, 10, 120, 44);
     loop_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120, 10, 120, 44);
     kit_button(scr, 1024 - 16 - 110 - 140, 10, 140, 44, "Effects", fx_open, NULL);
     kit_button(scr, 1024 - 16 - 110 - 140 - 10 - 120, 10, 120, 44, "Edit", edit_open, NULL);
