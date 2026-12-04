@@ -84,13 +84,22 @@ typedef struct {
     uint8_t cc[128];                            /* controllers' last values ... */
     uint32_t cc_moved[4];                       /* ... and which have moved since the screen looked */
     unsigned changes;                           /* goes up with every message */
+    midi_msg_t last;                            /* the last controller or program change, on any port ... */
+    unsigned last_n;                            /* ... and how many there have been (for the readout) */
 } mon_t;
 
 static mon_t s_m;                               /* written by the USB task, under the lock */
 
 void ui_midi(const midi_msg_t *m)
 {
-    if (m->status >= 0xF8 || m->cable != 0) return;   /* clock, and the KeyLab's DAW port */
+    if (m->status >= 0xF8) return;                  /* clock */
+    if (MIDI_TYPE(m) == MIDI_CC || MIDI_TYPE(m) == MIDI_PROGRAM) {   /* for the readout: any port */
+        LOCK();
+        s_m.last = *m;
+        s_m.last_n++;
+        UNLOCK();
+    }
+    if (m->cable != 0) return;                      /* the KeyLab's DAW port: nothing else */
     LOCK();
     switch (MIDI_TYPE(m)) {
     case MIDI_NOTE_ON:
@@ -864,6 +873,40 @@ static void refresh(lv_timer_t *t)
     }
 }
 
+/* The keyboard panel's second line, for a few seconds after a controller, a program change or a SysEx
+ * arrives (on any port): what it was, so a knob or button can be identified. False: nothing lately. */
+#define READOUT_MS 5000
+static bool midi_readout(const usb_midi_status_t *st, char *b, size_t cap)
+{
+    static unsigned seen_n;
+    static unsigned long seen_sx[4];
+    static uint32_t at;
+    static bool showing;
+    static char text[64];
+    LOCK();
+    const midi_msg_t last = s_m.last;
+    const unsigned n = s_m.last_n;
+    UNLOCK();
+    if (n != seen_n) {
+        seen_n = n;
+        if (MIDI_TYPE(&last) == MIDI_CC)
+            snprintf(text, sizeof(text), "CC %u = %u   ch %u   port %u", last.d1, last.d2, MIDI_CHAN(&last) + 1, last.cable + 1);
+        else snprintf(text, sizeof(text), "Program %u   ch %u   port %u", last.d1, MIDI_CHAN(&last) + 1, last.cable + 1);
+        at = lv_tick_get();
+        showing = true;
+    }
+    for (int c = 0; c < 4; c++)
+        if (st->sysex[c] != seen_sx[c]) {
+            seen_sx[c] = st->sysex[c];
+            snprintf(text, sizeof(text), "SysEx   port %d", c + 1);
+            at = lv_tick_get();
+            showing = true;
+        }
+    if (showing && lv_tick_elaps(at) > READOUT_MS) showing = false;
+    if (showing) snprintf(b, cap, "%s", text);
+    return showing;
+}
+
 static void refresh_slow(lv_timer_t *t)
 {
     (void)t;
@@ -873,8 +916,9 @@ static void refresh_slow(lv_timer_t *t)
     if (st.connected) {
         lv_label_set_text(s_kb1, st.name);
         lv_obj_set_style_text_color(s_kb1, lv_color_hex(C_OK), 0);
-        snprintf(buf, sizeof(buf), "%s speed, %u port%s, %lu messages", st.high_speed ? "High" : "Full",
-                 st.cables, st.cables == 1 ? "" : "s", st.packets);
+        if (!midi_readout(&st, buf, sizeof(buf)))
+            snprintf(buf, sizeof(buf), "%s speed, %u port%s, %lu messages", st.high_speed ? "High" : "Full",
+                     st.cables, st.cables == 1 ? "" : "s", st.packets);
     } else {
         lv_label_set_text(s_kb1, "Plug in the keyboard");
         lv_obj_set_style_text_color(s_kb1, lv_color_hex(C_ACCENT), 0);
