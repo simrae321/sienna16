@@ -57,6 +57,7 @@ int synth_default(int id);
 const char *synth_set_name(int id);
 int synth_set_cc(int id);                       /* the KeyLab knob's CC, or 0 */
 void synth_set_text(int id, char *buf, int cap);    /* what it means: "+6 dB", "430 ms" ... */
+void synth_set_short(int id, char *buf, int cap);   /* the same, at most 9 characters: "patch", "4.8x slow" ... */
 unsigned synth_settings_changed(void);
 /* While the editor is open, the KeyLab's knobs are the editor's (it hands back any a page doesn't
  * use, through synth_set): the synth leaves knob CCs alone. */
