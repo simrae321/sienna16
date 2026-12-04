@@ -68,6 +68,7 @@ void looper_set_quantise(int q);                        /* 0 off, 1 eighths, 2 s
 int looper_quantise(void);
 void looper_set_metronome(bool on);                     /* the click while it runs (the count-in always clicks) */
 bool looper_metronome(void);
+bool looper_capturing(void);                    /* the audio task: counting in or recording (the keys play the Loop part) */
 void looper_set_click_level(int v);                     /* 0..127 */
 int looper_click_level(void);
 

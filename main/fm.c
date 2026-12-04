@@ -283,15 +283,8 @@ static void penv_run(fm_pitch_env_t *e, const uint8_t *patch, int n)
 }
 
 /* ------------------------------------------------------------ the LFO (one, for all the voices) */
-static struct {
-    uint32_t phase, inc;                        /* a block's worth */
-    uint32_t delay1, delay2;                    /* per block, before and after half way through the delay */
-    uint8_t wave, sync, rnd;
-    float pmd, amd;                             /* depths, 0..127 */
-    float value;                                /* 0..1, this block */
-    float sine;                                 /* -1..1, a sine at the same speed (the Vibrato macro) */
-    float wheel;                                /* the mod wheel, as a depth 0..127 */
-} s_lfo;
+static fm_lfo_t s_lfo;                          /* the shared one (voices with no LFO of their own) */
+#define LFO_OF(v) ((v)->lfo ? (v)->lfo : &s_lfo)
 
 static float lfo_unit(void) { return (float)FM_BLOCK * 25190424.0f / s_fs; }
 
@@ -304,43 +297,46 @@ static int lfo_speed(int speed)
 
 float fm_lfo_hz(int speed) { return (float)lfo_speed(speed) * 25190424.0f / 4294967296.0f; }
 
-void fm_lfo_patch(const uint8_t *p)
+void fm_lfo_patch_of(fm_lfo_t *l, const uint8_t *p)
 {
-    s_lfo.inc = (uint32_t)(lfo_unit() * (float)lfo_speed(p[FM_LFS]));
+    l->inc = (uint32_t)(lfo_unit() * (float)lfo_speed(p[FM_LFS]));
     int a = 99 - (p[FM_LFD] > 99 ? 99 : p[FM_LFD]);
-    if (a == 99) s_lfo.delay1 = s_lfo.delay2 = 0xFFFFFFFFu;   /* no delay */
+    if (a == 99) l->delay1 = l->delay2 = 0xFFFFFFFFu;   /* no delay */
     else {
         a = (16 + (a & 15)) << (1 + (a >> 4));
-        s_lfo.delay1 = (uint32_t)(lfo_unit() * (float)a);
+        l->delay1 = (uint32_t)(lfo_unit() * (float)a);
         a &= 0xFF80;
         if (a < 0x80) a = 0x80;
-        s_lfo.delay2 = (uint32_t)(lfo_unit() * (float)a);
+        l->delay2 = (uint32_t)(lfo_unit() * (float)a);
     }
-    s_lfo.wave = p[FM_LFW] > 5 ? 0 : p[FM_LFW];
-    s_lfo.sync = p[FM_LFKS] & 1;
-    s_lfo.pmd = (float)((p[FM_LPMD] > 99 ? 99 : p[FM_LPMD]) * 165 >> 7);
-    s_lfo.amd = (float)((p[FM_LAMD] > 99 ? 99 : p[FM_LAMD]) * 165 >> 7);
+    l->wave = p[FM_LFW] > 5 ? 0 : p[FM_LFW];
+    l->sync = p[FM_LFKS] & 1;
+    l->pmd = (float)((p[FM_LPMD] > 99 ? 99 : p[FM_LPMD]) * 165 >> 7);
+    l->amd = (float)((p[FM_LAMD] > 99 ? 99 : p[FM_LAMD]) * 165 >> 7);
 }
 
-void fm_lfo_wheel(int v) { s_lfo.wheel = (float)(v < 0 ? 0 : v > 127 ? 127 : v); }
+void fm_lfo_wheel_of(fm_lfo_t *l, int v) { l->wheel = (float)(v < 0 ? 0 : v > 127 ? 127 : v); }
 float fm_lfo_value(void) { return s_lfo.value; }
+void fm_lfo_patch(const uint8_t *p) { fm_lfo_patch_of(&s_lfo, p); }
+void fm_lfo_wheel(int v) { fm_lfo_wheel_of(&s_lfo, v); }
+void fm_lfo_block(void) { fm_lfo_block_of(&s_lfo); }
 
-void fm_lfo_block(void)
+void fm_lfo_block_of(fm_lfo_t *l)
 {
-    const uint32_t before = s_lfo.phase;
-    s_lfo.phase += s_lfo_mul == 1.0f ? s_lfo.inc : (uint32_t)((float)s_lfo.inc * s_lfo_mul);
-    const uint32_t p = s_lfo.phase;
+    const uint32_t before = l->phase;
+    l->phase += s_lfo_mul == 1.0f ? l->inc : (uint32_t)((float)l->inc * s_lfo_mul);
+    const uint32_t p = l->phase;
     const float x = (float)p * (1.0f / 4294967296.0f);  /* 0..1 through the cycle */
-    s_lfo.sine = s_vib_oct > 0.0f ? sinf(2.0f * (float)M_PI * x) : 0.0f;
-    switch (s_lfo.wave) {
-    case 0: s_lfo.value = x < 0.5f ? 2.0f * x : 2.0f - 2.0f * x; break;                  /* triangle */
-    case 1: s_lfo.value = (float)((~p ^ 0x80000000u) >> 8) * (1.0f / 16777216.0f); break; /* saw down */
-    case 2: s_lfo.value = (float)((p ^ 0x80000000u) >> 8) * (1.0f / 16777216.0f); break;  /* saw up */
-    case 3: s_lfo.value = p < 0x80000000u ? 1.0f : 0.0f; break;                         /* square */
-    case 4: s_lfo.value = 0.5f + 0.5f * sinf(2.0f * (float)M_PI * x); break;            /* sine */
+    l->sine = s_vib_oct > 0.0f ? sinf(2.0f * (float)M_PI * x) : 0.0f;
+    switch (l->wave) {
+    case 0: l->value = x < 0.5f ? 2.0f * x : 2.0f - 2.0f * x; break;                  /* triangle */
+    case 1: l->value = (float)((~p ^ 0x80000000u) >> 8) * (1.0f / 16777216.0f); break; /* saw down */
+    case 2: l->value = (float)((p ^ 0x80000000u) >> 8) * (1.0f / 16777216.0f); break;  /* saw up */
+    case 3: l->value = p < 0x80000000u ? 1.0f : 0.0f; break;                         /* square */
+    case 4: l->value = 0.5f + 0.5f * sinf(2.0f * (float)M_PI * x); break;            /* sine */
     default:                                                                            /* sample and hold */
-        if (p < before) s_lfo.rnd = (uint8_t)(s_lfo.rnd * 179 + 17);
-        s_lfo.value = (float)((s_lfo.rnd ^ 0x80) + 1) * (1.0f / 256.0f);
+        if (p < before) l->rnd = (uint8_t)(l->rnd * 179 + 17);
+        l->value = (float)((l->rnd ^ 0x80) + 1) * (1.0f / 256.0f);
         break;
     }
 }
@@ -348,7 +344,8 @@ void fm_lfo_block(void)
 /* how far through the LFO's delay this voice is, 0..1, moving it on a block */
 static float lfo_delay(fm_voice_t *v)
 {
-    uint64_t d = (uint64_t)v->lfo_delay + (v->lfo_delay < 0x80000000u ? s_lfo.delay1 : s_lfo.delay2);
+    const fm_lfo_t *l = LFO_OF(v);
+    uint64_t d = (uint64_t)v->lfo_delay + (v->lfo_delay < 0x80000000u ? l->delay1 : l->delay2);
     if (d >= 0x100000000ull) { v->lfo_delay = 0xFFFFFFFFu; return 1.0f; }
     v->lfo_delay = (uint32_t)d;
     if (d < 0x80000000u) return 0.0f;
@@ -435,7 +432,8 @@ void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel)
     if (fresh) { v->fb1 = v->fb2 = 0; v->penv.level = fm_penv_octaves(patch[FM_PL1 + 3]); }
     penv_stage(&v->penv, patch, 0);
     v->lfo_delay = 0;
-    if (s_lfo.sync) s_lfo.phase = 0x7FFFFFFFu;  /* key sync: the LFO starts afresh, half way through */
+    fm_lfo_t *l = LFO_OF(v);
+    if (l->sync) l->phase = 0x7FFFFFFFu;  /* key sync: the LFO starts afresh, half way through */
 }
 
 void fm_voice_refresh(fm_voice_t *v)
@@ -495,15 +493,16 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
 
     /* the LFO, the pitch envelope and the bend, for this block */
     const float dl = lfo_delay(v);
-    const float lfo = s_lfo.value;
+    const fm_lfo_t *L = LFO_OF(v);
+    const float lfo = L->value;
     const int pms = s_pms[patch[FM_LPMS] & 7];
-    float pmd = s_lfo.pmd * dl;
-    if (s_lfo.wheel > pmd) pmd = s_lfo.wheel;   /* the wheel: as if the depth were turned up */
+    float pmd = L->pmd * dl;
+    if (L->wheel > pmd) pmd = L->wheel;   /* the wheel: as if the depth were turned up */
     const float vib = pmd * (float)pms * (lfo - 0.5f) * (1.0f / 32768.0f)   /* octaves */
-                    + s_vib_oct * s_lfo.sine;                                 /* and the Vibrato macro */
+                    + s_vib_oct * L->sine;                                 /* and the Vibrato macro */
     penv_run(&v->penv, patch, FM_BLOCK);
     const float ratio = v->bend * exp2f(v->penv.level + vib);
-    const float amod = s_lfo.amd * dl * lfo * (1.0f / 127.0f);              /* 0..1 */
+    const float amod = L->amd * dl * lfo * (1.0f / 127.0f);              /* 0..1 */
 
     int32_t g0[FM_OPS], g1[FM_OPS];
     bool sounding = v->held;

@@ -287,12 +287,28 @@ static void build_splash(void)
  * playing. The browser looks at another bank (s_view) without changing the sound until a voice in
  * it is tapped. The choice is kept in NVS a few seconds after it last changes, and comes back at
  * start-up. */
-static bank_t *s_cur, *s_viewed;                /* in PSRAM: about 5 KB each */
-static int s_bank, s_patch, s_view = -1;
-static uint8_t s_voice[FM_VOICE_SIZE];
-static bool s_voice_waiting;                    /* chosen, but not yet taken by the synth */
-static bool s_edited;                           /* changed in the editor since it was chosen */
-static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname;
+/* Each part (Keys, Loop, Steps: synth.h) has its own bank and voice; the panel shows the selected
+ * part's, and the steppers, the browser, the encoder, program changes and the editor change it. */
+typedef struct {
+    bank_t *cur;                                /* in PSRAM: about 5 KB */
+    int bank, patch;
+    uint8_t voice[FM_VOICE_SIZE];
+    bool waiting;                               /* chosen, but not yet taken by the synth */
+    bool edited;                                /* changed in the editor since it was chosen */
+} ui_part_t;
+static ui_part_t s_up[SYNTH_PARTS];
+static int s_sel = SYNTH_KEYS;                  /* the part on show */
+#define s_cur (s_up[s_sel].cur)
+#define s_bank (s_up[s_sel].bank)
+#define s_patch (s_up[s_sel].patch)
+#define s_voice (s_up[s_sel].voice)
+#define s_voice_waiting (s_up[s_sel].waiting)
+#define s_edited (s_up[s_sel].edited)
+static const char *const PART_NAME[SYNTH_PARTS] = { "Keys", "Loop", "Steps" };
+static const uint32_t PART_COLOUR[SYNTH_PARTS] = { C_ACCENT, C_BLUE, 0xC79BFF };
+static bank_t *s_viewed;
+static int s_view = -1;
+static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname, *s_ptab[SYNTH_PARTS];
 static lv_timer_t *s_save_timer;
 
 static void *ps_alloc(size_t n)
@@ -308,32 +324,39 @@ static void *ps_alloc(size_t n)
 
 #ifdef ESP_PLATFORM
 #define NVS_NS "sienna"
+static const char *const NVS_BANK[SYNTH_PARTS] = { "bank", "bank1", "bank2" };     /* (Keys: as before parts) */
+static const char *const NVS_VOICE[SYNTH_PARTS] = { "voice", "voice1", "voice2" };
 static void save_choice(lv_timer_t *t)
 {
     (void)t;
     s_save_timer = NULL;
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_str(h, "bank", bank_path(s_bank));
-    nvs_set_u8(h, "voice", (uint8_t)s_patch);
+    for (int p = 0; p < SYNTH_PARTS; p++) {
+        if (s_up[p].bank < 0) continue;
+        nvs_set_str(h, NVS_BANK[p], bank_path(s_up[p].bank));
+        nvs_set_u8(h, NVS_VOICE[p], (uint8_t)s_up[p].patch);
+    }
     nvs_commit(h);
     nvs_close(h);
 }
-static void load_choice(char *path, size_t cap, int *voice)
+static bool load_choice(int part, char *path, size_t cap, int *voice)   /* false: none kept */
 {
     nvs_handle_t h;
     path[0] = 0;
     *voice = 0;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
     size_t n = cap;
-    if (nvs_get_str(h, "bank", path, &n) != ESP_OK) path[0] = 0;
+    bool ok = nvs_get_str(h, NVS_BANK[part], path, &n) == ESP_OK;
+    if (!ok) path[0] = 0;
     uint8_t v;
-    if (nvs_get_u8(h, "voice", &v) == ESP_OK) *voice = v;
+    if (nvs_get_u8(h, NVS_VOICE[part], &v) == ESP_OK) *voice = v;
     nvs_close(h);
+    return ok;
 }
 #else
 static void save_choice(lv_timer_t *t) { (void)t; s_save_timer = NULL; }
-static void load_choice(char *path, size_t cap, int *voice) { (void)cap; path[0] = 0; *voice = 0; }
+static bool load_choice(int part, char *path, size_t cap, int *voice) { (void)part; (void)cap; path[0] = 0; *voice = 0; return false; }
 #endif
 
 static void save_later(void)
@@ -351,6 +374,16 @@ static void show_patch(void)
     fm_patch_name(s_voice, b, sizeof(b));
     if (s_edited) strcat(b, " *");                  /* edited, not saved */
     lv_label_set_text(s_pname, b[0] ? b : "(no name)");
+    lv_obj_set_style_text_color(s_pname, lv_color_hex(PART_COLOUR[s_sel]), 0);
+    for (int p = 0; p < SYNTH_PARTS; p++) {         /* the part tabs: the one on show lit in its colour */
+        if (!s_ptab[p]) continue;
+        lv_obj_set_style_bg_color(s_ptab[p], lv_color_hex(p == s_sel ? PART_COLOUR[p] : C_KEY), 0);
+        lv_obj_set_style_text_color(s_ptab[p], lv_color_hex(p == s_sel ? 0x101418 : C_DIM), 0);
+        char nm[16], t[40];
+        fm_patch_name(s_up[p].voice, nm, sizeof(nm));
+        snprintf(t, sizeof(t), "%s: %s", PART_NAME[p], nm[0] ? nm : "-");
+        lv_label_set_text(lv_obj_get_child(s_ptab[p], 0), t);
+    }
     if (s_cur->problem[0] && s_cur->info.kind == SYX_BANK) snprintf(b, sizeof(b), "%d / %d    %s", s_patch + 1, s_cur->voices, "checksum off");
     else snprintf(b, sizeof(b), "%d / %d", s_patch + 1, s_cur->voices);
     lv_label_set_text(s_pnum, b);
@@ -368,7 +401,7 @@ static void choose_voice(int i)
     s_patch = ((i % n) + n) % n;
     memcpy(s_voice, s_cur->voice[s_patch], FM_VOICE_SIZE);
     s_edited = false;
-    s_voice_waiting = !synth_set_patch(s_voice);
+    s_voice_waiting = !synth_set_patch_part(s_sel, s_voice);
     show_patch();
     save_later();
 }
@@ -417,9 +450,17 @@ static void check_card(lv_event_t *e)
     bool found = bank_scan(msg, sizeof(msg)) > 0 || strcmp(msg, "0 banks") == 0;
     show_card(found, msg);
     s_view = -1;
-    int i = bank_find(path);
-    if (i != s_bank && !set_bank(i < 0 ? 0 : i, i < 0 ? 0 : s_patch)) set_bank(0, 0);
-    else if (i == s_bank) show_patch();
+    (void)path;
+    const int sel = s_sel;
+    for (int p = 0; p < SYNTH_PARTS; p++) {         /* each part keeps to its bank, if it's still there */
+        s_sel = p;
+        char pp[200];
+        snprintf(pp, sizeof(pp), "%s", bank_path(s_bank));
+        int i = bank_find(pp);
+        if (i != s_bank && !set_bank(i < 0 ? 0 : i, i < 0 ? 0 : s_patch)) set_bank(0, 0);
+    }
+    s_sel = sel;
+    show_patch();
 }
 
 /* ------------------------------------------------------------ the bank browser (step 3)
@@ -497,8 +538,10 @@ static void browser_open(lv_event_t *e)
     lv_obj_set_style_text_letter_space(t, 2, 0);
     char b[64];
     const int n = bank_count();
+    snprintf(b, sizeof(b), "for the %s part", PART_NAME[s_sel]);
+    kit_text(s_browser, 280, 24, &lv_font_montserrat_16, PART_COLOUR[s_sel], b);
     snprintf(b, sizeof(b), "%d bank%s on the card, and the built-in sounds", n - 1, n - 1 == 1 ? "" : "s");
-    kit_text(s_browser, 280, 24, &lv_font_montserrat_16, C_DIM, b);
+    kit_text(s_browser, 440, 24, &lv_font_montserrat_16, C_DIM, b);
     kit_button(s_browser, 1024 - 12 - 120, 10, 120, 44, "Done", browser_close, NULL);
 
     s_blist = lv_obj_create(s_browser);                     /* the banks: a scrolling column */
@@ -616,11 +659,27 @@ static void knob_strip(lv_obj_t *p, int x, int y, int w, int h)
     }
 }
 
+static void part_tap(lv_event_t *e)
+{
+    s_sel = (int)(intptr_t)lv_event_get_user_data(e);
+    synth_select_part(s_sel);                       /* the editor's changes go to it */
+    s_view = -1;
+    show_patch();
+}
+
 static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 {
     lv_obj_t *p = kit_box(scr, x, y, w, h, C_PANEL);
     lv_obj_set_style_radius(p, 10, 0);
-    kit_text(p, 16, 12, &lv_font_montserrat_12, C_DIM, "VOICE");
+    for (int k = 0; k < SYNTH_PARTS; k++) {        /* the parts: which one's sound the panel shows and changes */
+        s_ptab[k] = kit_button(p, 16 + k * 138, 6, 132, 24, PART_NAME[k], part_tap, (void *)(intptr_t)k);
+        lv_obj_t *l = lv_obj_get_child(s_ptab[k], 0);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+        lv_obj_set_width(l, 126);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_radius(s_ptab[k], 12, 0);
+    }
     lv_obj_t *bt = kit_button(p, 16, 34, 56, 52, LV_SYMBOL_LEFT, step_patch, (void *)(intptr_t)-1);
     lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
     s_pname = kit_text(p, 88, 34, &lv_font_montserrat_28, C_ACCENT, "");
@@ -914,7 +973,8 @@ static void refresh(lv_timer_t *t)
     (void)t;
     UI_BEAT();
     static unsigned seen = ~0u;
-    if (s_voice_waiting) s_voice_waiting = !synth_set_patch(s_voice);   /* the synth hadn't taken the last one */
+    for (int p = 0; p < SYNTH_PARTS; p++)           /* the synth hadn't taken the last one */
+        if (s_up[p].waiting) s_up[p].waiting = !synth_set_patch_part(p, s_up[p].voice);
     fx_follow();                                    /* the knobs, and keeping the effects */
     strip_fade();
     loop_ui_tick();                                 /* the loop: its button, its page, its settings */
@@ -1077,16 +1137,37 @@ void ui_start(void)
 
     /* the sound: the bank and voice chosen last time, if they're still there */
     build_patch_panel(scr, 12, 176, 1000, 162);
-    s_cur = ps_alloc(sizeof(bank_t));
+    for (int p = 0; p < SYNTH_PARTS; p++) { s_up[p].cur = ps_alloc(sizeof(bank_t)); s_up[p].bank = -1; }
     s_viewed = ps_alloc(sizeof(bank_t));
     char msg[64], path[200];
     int saved_voice;
     bool found = bank_scan(msg, sizeof(msg)) > 0 || strcmp(msg, "0 banks") == 0;
     show_card(found, msg);
-    load_choice(path, sizeof(path), &saved_voice);
-    int i = bank_find(path);
-    s_bank = -1;                                    /* nothing yet: set_bank mustn't fall back to it */
-    if (i < 0 || !set_bank(i, saved_voice)) { bank_load(0, s_cur); s_bank = 0; choose_voice(0); }
+    for (int p = 0; p < SYNTH_PARTS; p++) {        /* each part's sound, as it was left */
+        s_sel = p;
+        int fallback = 0;
+        if (!load_choice(p, path, sizeof(path), &saved_voice)) {
+            if (p == SYNTH_LOOP) {                  /* never chosen: the loop as the keys ... */
+                snprintf(path, sizeof(path), "%s", bank_path(s_up[SYNTH_KEYS].bank));
+                saved_voice = s_up[SYNTH_KEYS].patch;
+            } else if (p == SYNTH_STEPS) {          /* ... and the steps a bass */
+                bank_load(0, s_cur);
+                for (int k = 0; k < s_cur->voices; k++) {
+                    char nm[16];
+                    fm_patch_name(s_cur->voice[k], nm, sizeof(nm));
+                    if (strstr(nm, "BASS")) { fallback = k; break; }
+                }
+                snprintf(path, sizeof(path), "%s", bank_path(0));
+                saved_voice = fallback;
+            }
+        }
+        int i = bank_find(path);
+        s_bank = -1;                                /* nothing yet: set_bank mustn't fall back to it */
+        if (i < 0 || !set_bank(i, saved_voice)) { bank_load(0, s_cur); s_bank = 0; choose_voice(fallback); }
+    }
+    s_sel = SYNTH_KEYS;
+    synth_select_part(s_sel);
+    show_patch();
 
     /* the keys as they're played */
     build_keyboard(scr, 12, 350, 1000, 84);

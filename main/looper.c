@@ -144,6 +144,7 @@ static void close_pass(uint32_t t)
 }
 
 static bool recording(void) { return s_state == LOOP_RECORDING || s_state == LOOP_OVERDUB; }
+bool looper_capturing(void) { return recording() || s_state == LOOP_COUNT_IN; }
 
 static void start_pass(void)
 {
