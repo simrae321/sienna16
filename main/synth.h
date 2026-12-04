@@ -26,12 +26,22 @@
 
 #define SYNTH_VOICES 16
 
+/* The parts, each with its own sound, sharing the 16 voices, the knobs' settings and the effects:
+ * the keyboard (Keys), the loop recorder (Loop) and the step sequencer (Steps). While the loop counts
+ * in or records, the keyboard plays the Loop part, so you hear what goes in. */
+enum { SYNTH_KEYS, SYNTH_LOOP, SYNTH_STEPS, SYNTH_PARTS };
+
 void synth_init(float sample_rate);
 void synth_midi(const midi_msg_t *m);                   /* the USB task only */
 /* A new patch (FM_VOICE_SIZE bytes, copied), for notes from now on; notes already sounding finish
  * with the old one. False if the last one hasn't been taken up yet: try again a little later. */
-bool synth_set_patch(const uint8_t *voice);
-/* One value of the patch now playing changed (the editor): offset into the FM_VOICE_SIZE bytes. Notes
+bool synth_set_patch(const uint8_t *voice);           /* the selected part's (below) */
+bool synth_set_patch_part(int part, const uint8_t *voice);
+/* The part synth_set_patch and synth_edit change: the one the screen is showing (Keys at start). */
+void synth_select_part(int part);
+int synth_selected_part(void);
+int synth_live_part(void);                              /* the part the keyboard plays now */
+/* One value of the selected part's patch changed (the editor): offset into the FM_VOICE_SIZE bytes. Notes
  * sounding take it up at once. False if the queue is full (it can't be, in practice). */
 bool synth_edit(int offset, int value);
 void synth_set_master(int v);                           /* 0..127; any task */

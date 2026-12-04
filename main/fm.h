@@ -94,8 +94,20 @@ typedef struct {
     bool rising;
 } fm_pitch_env_t;
 
+/* An LFO: one for each part (the synth's), each following its part's patch. */
+typedef struct {
+    uint32_t phase, inc;                /* a block's worth */
+    uint32_t delay1, delay2;            /* per block, before and after half way through the delay */
+    uint8_t wave, sync, rnd;
+    float pmd, amd;                     /* depths, 0..127 */
+    float value;                        /* 0..1, this block */
+    float sine;                         /* -1..1, a sine at the same speed (the Vibrato macro) */
+    float wheel;                        /* the mod wheel, as a depth 0..127 */
+} fm_lfo_t;
+
 typedef struct {
     const uint8_t *patch;               /* FM_VOICE_SIZE bytes; must stay put while the voice sounds */
+    fm_lfo_t *lfo;                      /* the LFO it follows (NULL: the shared one below); set before fm_voice_on */
     fm_op_t op[FM_OPS];                 /* [0] is operator 1 */
     int32_t fb1, fb2;                   /* the last two outputs of the operator fed back */
     fm_pitch_env_t penv;
@@ -124,6 +136,10 @@ void fm_lfo_patch(const uint8_t *patch);
 void fm_lfo_block(void);
 void fm_lfo_wheel(int v);
 float fm_lfo_value(void);                               /* 0..1, for the tests */
+/* The same for an LFO of one's own (the synth's parts) */
+void fm_lfo_patch_of(fm_lfo_t *l, const uint8_t *patch);
+void fm_lfo_block_of(fm_lfo_t *l);
+void fm_lfo_wheel_of(fm_lfo_t *l, int v);
 
 /* The macros (step 5), applied to every patch: brightness_steps is added to every modulator's level
  * (256 to a doubling of its depth); attack_q and release_q to its envelope's rate 1 and rate 4 (four
