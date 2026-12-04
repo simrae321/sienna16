@@ -44,20 +44,28 @@ static float s_rate = 48000.0f;
 
 /* ------------------------------------------------------------ the settings (step 5) */
 typedef struct { const char *name; uint8_t cc, initial; } set_def_t;
+/* The KeyLab: knobs 1-9 (CC 74 71 76 77 93 18 19 16 17) are the macros and the stereo width; faders 1-8
+ * (CC 73 75 79 72 80 81 82 83) are the effects. (Fader 9 is the volume; in the editor, the faders and
+ * knobs follow its page instead.) */
 static const set_def_t s_def[SET_COUNT] = {
-    [SET_BRIGHT]      = { "Brightness",    74, 64 },
-    [SET_ATTACK]      = { "Attack",        71, 64 },
-    [SET_RELEASE]     = { "Release",       76, 64 },
-    [SET_CHORUS]      = { "Chorus",        77,  0 },
-    [SET_CHORUS_RATE] = { "Chorus rate",    0, 52 },   /* 0.5 Hz */
-    [SET_DLY_LEVEL]   = { "Delay level",   93,  0 },
-    [SET_DLY_TIME]    = { "Delay time",    18, 90 },   /* 0.43 s */
-    [SET_DLY_FB]      = { "Delay repeats", 19, 50 },
-    [SET_REV_LEVEL]   = { "Reverb level",  16,  0 },
-    [SET_REV_TIME]    = { "Reverb time",   17, 60 },   /* 1.6 s */
-    [SET_REV_TONE]    = { "Reverb tone",    0, 70 },   /* 4.7 kHz */
+    [SET_BRIGHT]      = { "Brightness",    74, 64 },   /* knob 1 */
+    [SET_ATTACK]      = { "Attack",        71, 64 },   /* knob 2 */
+    [SET_RELEASE]     = { "Release",       76, 64 },   /* knob 3 */
+    [SET_VIBRATO]     = { "Vibrato",       77,  0 },   /* knob 4 */
+    [SET_VIB_SPEED]   = { "Vibrato speed", 93, 64 },   /* knob 5 */
+    [SET_DECAY]       = { "Decay",         18, 64 },   /* knob 6 */
+    [SET_DETUNE]      = { "Detune",        19,  0 },   /* knob 7 */
+    [SET_VELOCITY]    = { "Velocity",      16, 64 },   /* knob 8 */
+    [SET_WIDTH]       = { "Stereo width",  17, 51 },   /* knob 9; 40 %: a modest spread */
+    [SET_CHORUS]      = { "Chorus",        73,  0 },   /* fader 1 */
+    [SET_CHORUS_RATE] = { "Chorus rate",   75, 52 },   /* fader 2; 0.5 Hz */
+    [SET_DLY_LEVEL]   = { "Delay level",   79,  0 },   /* fader 3 */
+    [SET_DLY_TIME]    = { "Delay time",    72, 90 },   /* fader 4; 0.43 s */
+    [SET_DLY_FB]      = { "Delay repeats", 80, 50 },   /* fader 5 */
+    [SET_REV_LEVEL]   = { "Reverb level",  81,  0 },   /* fader 6 */
+    [SET_REV_TIME]    = { "Reverb time",   82, 60 },   /* fader 7; 1.6 s */
+    [SET_REV_TONE]    = { "Reverb tone",   83, 70 },   /* fader 8; 4.7 kHz */
     [SET_CLICK_GUARD] = { "Click guard",    0, 127 },  /* on */
-    [SET_WIDTH]       = { "Stereo width",   0, 51 },   /* 40 %: a modest spread */
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
@@ -107,6 +115,10 @@ static float send_taper(int id) { float x = x01(id); return x * x; }
 /* the macros: either side of 64 ("as the patch") */
 static float bright_steps(void) { int v = s_set[SET_BRIGHT] - 64; return v < 0 ? v * 1024.0f / 64.0f : v * 512.0f / 63.0f; }
 static int speed_q(int id) { int v = s_set[id] - 64; return v < 0 ? v * 24 / 64 : v * 12 / 63; }
+static float vibrato_cents(void) { float x = x01(SET_VIBRATO); return 60.0f * x * x; }        /* 0 .. 60 cents */
+static float vib_speed(void) { return exp2f((float)(s_set[SET_VIB_SPEED] - 64) / 32.0f); }    /* x0.25 .. x4 */
+static float detune_cents(void) { return 12.0f * x01(SET_DETUNE); }                           /* 0 .. 12 cents */
+static float velocity_mul(void) { return (float)s_set[SET_VELOCITY] / 64.0f; }                /* x0 .. x2 */
 
 void synth_set_text(int id, char *b, int cap)
 {
@@ -125,6 +137,31 @@ void synth_set_text(int id, char *b, int cap)
         else snprintf(b, (size_t)cap, "%.1fx faster", (double)f);
         break;
     }
+    case SET_DECAY: {
+        int q = speed_q(id);
+        float f = powf(2.0f, (float)q / 4.0f);
+        if (q == 0) snprintf(b, (size_t)cap, "as the patch");
+        else if (q < 0) snprintf(b, (size_t)cap, "%.1fx longer", (double)(1.0f / f));
+        else snprintf(b, (size_t)cap, "%.1fx shorter", (double)f);
+        break;
+    }
+    case SET_VIBRATO:
+        if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
+        else snprintf(b, (size_t)cap, "%.0f cents", (double)vibrato_cents());
+        break;
+    case SET_VIB_SPEED:
+        if (s_set[id] == 64) snprintf(b, (size_t)cap, "as the patch");
+        else snprintf(b, (size_t)cap, "%.2fx", (double)vib_speed());
+        break;
+    case SET_DETUNE:
+        if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
+        else snprintf(b, (size_t)cap, "%.1f cents", (double)detune_cents());
+        break;
+    case SET_VELOCITY:
+        if (s_set[id] == 64) snprintf(b, (size_t)cap, "as the patch");
+        else if (s_set[id] == 0) snprintf(b, (size_t)cap, "none");
+        else snprintf(b, (size_t)cap, "%.0f %%", (double)(100.0f * velocity_mul()));
+        break;
     case SET_CHORUS_RATE: snprintf(b, (size_t)cap, "%.2f Hz", (double)expo(id, 0.1f, 5.0f)); break;
     case SET_DLY_TIME: snprintf(b, (size_t)cap, "%.0f ms", (double)(expo(id, 0.02f, FX_DELAY_MAX_S) * 1000.0f)); break;
     case SET_DLY_FB: snprintf(b, (size_t)cap, "%.0f %%", (double)(90.0f * x01(id))); break;
@@ -152,6 +189,21 @@ void synth_set_short(int id, char *b, int cap)
         else snprintf(b, (size_t)cap, f < 9.95f ? "%.1fx %s" : "%.0fx %s", (double)f, q < 0 ? "slow" : "fast");
         break;
     }
+    case SET_DECAY: {
+        int q = speed_q(id);
+        float f = powf(2.0f, (float)(q < 0 ? -q : q) / 4.0f);
+        if (q == 0) snprintf(b, (size_t)cap, "patch");
+        else snprintf(b, (size_t)cap, f < 9.95f ? "%.1fx %s" : "%.0fx %s", (double)f, q < 0 ? "long" : "short");
+        break;
+    }
+    case SET_VIB_SPEED: case SET_VELOCITY:
+        if (s_set[id] == 64) snprintf(b, (size_t)cap, "patch");
+        else synth_set_text(id, b, cap);
+        break;
+    case SET_DETUNE:
+        if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
+        else snprintf(b, (size_t)cap, "%.1f ct", (double)detune_cents());
+        break;
     default: synth_set_text(id, b, cap); break;
     }
 }
@@ -163,6 +215,7 @@ static void apply_settings(void)
     if (c == s_set_applied) return;
     s_set_applied = c;
     fm_macros(bright_steps(), speed_q(SET_ATTACK), speed_q(SET_RELEASE));
+    fm_play_macros(speed_q(SET_DECAY), vibrato_cents(), vib_speed(), detune_cents(), velocity_mul());
     fm_click_guard(s_set[SET_CLICK_GUARD] != 0);
     set_pan(s_set[SET_WIDTH]);
     s_dsend = send_taper(SET_DLY_LEVEL);

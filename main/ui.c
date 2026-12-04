@@ -508,10 +508,10 @@ static void browser_open(lv_event_t *e)
 /* ------------------------------------------------------------ the knob strip
  * The KeyLab's nine knobs, left to right: each one's setting, to see and to drag. The tile of the one
  * that moved last lights up for a moment. */
-static const int8_t STRIP_SET[9] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_CHORUS, SET_DLY_LEVEL,
-                                     SET_DLY_TIME, SET_DLY_FB, SET_REV_LEVEL, SET_REV_TIME };
-static const char *const STRIP_NAME[9] = { "Brightness", "Attack", "Release", "Chorus", "Delay",
-                                           "Delay time", "Repeats", "Reverb", "Rev. time" };
+static const int8_t STRIP_SET[9] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_VIBRATO, SET_VIB_SPEED,
+                                     SET_DECAY, SET_DETUNE, SET_VELOCITY, SET_WIDTH };
+static const char *const STRIP_NAME[9] = { "Brightness", "Attack", "Release", "Vibrato", "Vib. speed",
+                                           "Decay", "Detune", "Velocity", "Width" };
 static lv_obj_t *s_kt[9], *s_kt_val[9], *s_kt_sl[9];
 static int s_kt_last[9];
 static uint32_t s_kt_lit_at[9];
@@ -684,8 +684,9 @@ static void fx_show(int id)
         }
         return;
     }
+    if (!s_fx_val[id]) return;
     char b[32];
-    synth_set_text(id, b, sizeof(b));
+    synth_set_short(id, b, sizeof(b));
     lv_label_set_text(s_fx_val[id], b);
     if (!lv_obj_has_state(s_fx_sl[id], LV_STATE_PRESSED) && lv_slider_get_value(s_fx_sl[id]) != synth_get(id))
         lv_slider_set_value(s_fx_sl[id], synth_get(id), LV_ANIM_OFF);
@@ -723,7 +724,8 @@ static void fx_guard_cb(lv_event_t *e)
 static void fx_reset_macros(lv_event_t *e)
 {
     (void)e;
-    for (int i = SET_BRIGHT; i <= SET_RELEASE; i++) synth_set(i, 64);
+    static const int8_t macros[] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_VIBRATO, SET_VIB_SPEED, SET_DECAY, SET_DETUNE, SET_VELOCITY };
+    for (size_t i = 0; i < sizeof(macros); i++) synth_set(macros[i], synth_default(macros[i]));
 }
 
 static void fx_close(lv_event_t *e)
@@ -735,19 +737,32 @@ static void fx_close(lv_event_t *e)
     s_guard_sw = NULL;
 }
 
+/* which KeyLab control moves a setting: "K3" (knob 3), "F5" (fader 5), or "" */
+static void control_tag(int id, char *b, size_t cap)
+{
+    static const uint8_t knobs[9] = { 74, 71, 76, 77, 93, 18, 19, 16, 17 }, faders[8] = { 73, 75, 79, 72, 80, 81, 82, 83 };
+    const int cc = synth_set_cc(id);
+    b[0] = 0;
+    for (int i = 0; cc && i < 9; i++) if (knobs[i] == cc) snprintf(b, cap, "K%d", i + 1);
+    for (int i = 0; cc && i < 8; i++) if (faders[i] == cc) snprintf(b, cap, "F%d", i + 1);
+}
+
+#define FX_W 226                                    /* a control's width on the Effects page */
+
 static void fx_control(lv_obj_t *p, int id, const char *label, int x, int y)
 {
-    char b[48];
-    int k = 0;
-    static const int knob_order[9] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_CHORUS, SET_DLY_LEVEL, SET_DLY_TIME, SET_DLY_FB, SET_REV_LEVEL, SET_REV_TIME };
-    for (int i = 0; i < 9; i++) if (knob_order[i] == id) k = i + 1;
-    if (k) snprintf(b, sizeof(b), "%s   #%d", label, k);
-    else snprintf(b, sizeof(b), "%s", label);
-    kit_text(p, x, y, &lv_font_montserrat_16, C_TEXT, b);
+    char b[48], tag[8];
+    control_tag(id, tag, sizeof(tag));
+    snprintf(b, sizeof(b), "%s", label);
+    lv_obj_t *l = kit_text(p, x, y, &lv_font_montserrat_16, C_TEXT, b);
+    if (tag[0]) {
+        lv_obj_update_layout(l);
+        kit_text(p, x + lv_obj_get_width(l) + 8, y + 3, &lv_font_montserrat_12, C_DIM, tag);
+    }
     s_fx_val[id] = kit_text(p, x, y, &lv_font_montserrat_16, C_ACCENT, "");
-    lv_obj_set_width(s_fx_val[id], 300);
+    lv_obj_set_width(s_fx_val[id], FX_W);
     lv_obj_set_style_text_align(s_fx_val[id], LV_TEXT_ALIGN_RIGHT, 0);
-    s_fx_sl[id] = kit_slider(p, x + 6, y + 32, 288, 0, 127, synth_get(id), fx_slider_cb);
+    s_fx_sl[id] = kit_slider(p, x + 6, y + 30, FX_W - 12, 0, 127, synth_get(id), fx_slider_cb);
     lv_obj_remove_event_cb(s_fx_sl[id], fx_slider_cb);         /* (kit_slider() adds it without the id) */
     lv_obj_add_event_cb(s_fx_sl[id], fx_slider_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)id);
     fx_show(id);
@@ -756,7 +771,7 @@ static void fx_control(lv_obj_t *p, int id, const char *label, int x, int y)
 static void fx_heading(lv_obj_t *p, int x, int y, const char *t)
 {
     kit_text(p, x, y, &lv_font_montserrat_12, C_DIM, t);
-    kit_box(p, x, y + 18, 300, 1, C_LINE);
+    kit_box(p, x, y + 18, FX_W, 1, C_LINE);
 }
 
 static void fx_open(lv_event_t *e)
@@ -769,39 +784,45 @@ static void fx_open(lv_event_t *e)
     lv_obj_set_style_text_letter_space(t, 2, 0);
     kit_text(s_fxpage, 380, 24, &lv_font_montserrat_16, C_DIM, "The same for every patch");
     kit_button(s_fxpage, 1024 - 12 - 120, 10, 120, 44, "Done", fx_close, NULL);
-    const int c1 = 24, c2 = 362, c3 = 700, y0 = 76, row = 74;
+    const int c1 = 16, c2 = 268, c3 = 520, c4 = 772, y0 = 76, row = 70;
     fx_heading(s_fxpage, c1, y0, "MACROS: CENTRE IS AS THE PATCH");
     fx_control(s_fxpage, SET_BRIGHT, "Brightness", c1, y0 + 30);
     fx_control(s_fxpage, SET_ATTACK, "Attack", c1, y0 + 30 + row);
     fx_control(s_fxpage, SET_RELEASE, "Release", c1, y0 + 30 + 2 * row);
-    kit_button(s_fxpage, c1, y0 + 30 + 3 * row, 300, 44, "Back to the patch", fx_reset_macros, NULL);
-    fx_heading(s_fxpage, c1, y0 + 30 + 4 * row, "CLICK GUARD");
-    lv_obj_t *cg = kit_text(s_fxpage, c1, y0 + 30 + 4 * row + 30, &lv_font_montserrat_16, C_DIM,
-                        "Notes start and stop over\nat least 3 ms, without a click");
+    fx_control(s_fxpage, SET_DECAY, "Decay", c1, y0 + 30 + 3 * row);
+    kit_button(s_fxpage, c1, y0 + 30 + 4 * row + 4, FX_W, 44, "Back to the patch", fx_reset_macros, NULL);
+    fx_heading(s_fxpage, c2, y0, "PLAYING");
+    fx_control(s_fxpage, SET_VIBRATO, "Vibrato", c2, y0 + 30);
+    fx_control(s_fxpage, SET_VIB_SPEED, "Vibrato speed", c2, y0 + 30 + row);
+    fx_control(s_fxpage, SET_DETUNE, "Detune", c2, y0 + 30 + 2 * row);
+    fx_control(s_fxpage, SET_VELOCITY, "Velocity", c2, y0 + 30 + 3 * row);
+    fx_control(s_fxpage, SET_WIDTH, "Stereo width", c2, y0 + 30 + 4 * row);
+    fx_heading(s_fxpage, c3, y0, "CHORUS");
+    fx_control(s_fxpage, SET_CHORUS, "Amount", c3, y0 + 30);
+    fx_control(s_fxpage, SET_CHORUS_RATE, "Rate", c3, y0 + 30 + row);
+    fx_heading(s_fxpage, c3, y0 + 30 + 2 * row + 8, "DELAY");
+    fx_control(s_fxpage, SET_DLY_LEVEL, "Level", c3, y0 + 30 + 2 * row + 38);
+    fx_control(s_fxpage, SET_DLY_TIME, "Time", c3, y0 + 30 + 3 * row + 38);
+    fx_control(s_fxpage, SET_DLY_FB, "Repeats", c3, y0 + 30 + 4 * row + 38);
+    fx_heading(s_fxpage, c4, y0, "REVERB");
+    fx_control(s_fxpage, SET_REV_LEVEL, "Level", c4, y0 + 30);
+    fx_control(s_fxpage, SET_REV_TIME, "Time", c4, y0 + 30 + row);
+    fx_control(s_fxpage, SET_REV_TONE, "Tone", c4, y0 + 30 + 2 * row);
+    fx_heading(s_fxpage, c4, y0 + 30 + 3 * row + 8, "CLICK GUARD");
+    lv_obj_t *cg = kit_text(s_fxpage, c4, y0 + 30 + 3 * row + 38, &lv_font_montserrat_12, C_DIM,
+                        "Notes start and stop\nover at least 3 ms");
     lv_obj_set_style_text_line_space(cg, 4, 0);
     s_guard_sw = lv_switch_create(s_fxpage);
-    lv_obj_set_pos(s_guard_sw, c1 + 300 - 64, y0 + 30 + 4 * row + 34);
+    lv_obj_set_pos(s_guard_sw, c4 + FX_W - 64, y0 + 30 + 3 * row + 38);
     lv_obj_set_size(s_guard_sw, 64, 34);
     lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_LINE), 0);
     lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
     lv_obj_set_ext_click_area(s_guard_sw, 12);
     if (synth_get(SET_CLICK_GUARD)) lv_obj_add_state(s_guard_sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(s_guard_sw, fx_guard_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    fx_heading(s_fxpage, c2, y0, "CHORUS");
-    fx_control(s_fxpage, SET_CHORUS, "Amount", c2, y0 + 30);
-    fx_control(s_fxpage, SET_CHORUS_RATE, "Rate", c2, y0 + 30 + row);
-    fx_heading(s_fxpage, c2, y0 + 30 + 2 * row + 8, "DELAY");
-    fx_control(s_fxpage, SET_DLY_LEVEL, "Level", c2, y0 + 30 + 2 * row + 38);
-    fx_control(s_fxpage, SET_DLY_TIME, "Time", c2, y0 + 30 + 3 * row + 38);
-    fx_control(s_fxpage, SET_DLY_FB, "Repeats", c2, y0 + 30 + 4 * row + 38);
-    fx_heading(s_fxpage, c3, y0, "REVERB");
-    fx_control(s_fxpage, SET_REV_LEVEL, "Level", c3, y0 + 30);
-    fx_control(s_fxpage, SET_REV_TIME, "Time", c3, y0 + 30 + row);
-    fx_control(s_fxpage, SET_REV_TONE, "Tone", c3, y0 + 30 + 2 * row);
-    fx_heading(s_fxpage, c3, y0 + 30 + 3 * row + 8, "STEREO: LOW NOTES LEFT, HIGH RIGHT");
-    fx_control(s_fxpage, SET_WIDTH, "Width", c3, y0 + 30 + 3 * row + 38);
-    lv_obj_t *n = kit_text(s_fxpage, c3, y0 + 30 + 4 * row + 50, &lv_font_montserrat_16, C_DIM,
-                       "#1 to #9: the KeyLab's knobs.\nThe delay and reverb are sends:\nturned down, their tails ring on.");
+    lv_obj_t *n = kit_text(s_fxpage, c1, 600 - 44, &lv_font_montserrat_12, C_DIM,
+                       "K1-K9: the KeyLab's knobs.  F1-F8: its faders (fader 9 is the volume).  "
+                       "The delay and reverb are sends: turned down, their tails ring on.");
     lv_obj_set_style_text_line_space(n, 6, 0);
 }
 
