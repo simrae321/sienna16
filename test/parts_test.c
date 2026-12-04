@@ -103,6 +103,18 @@ int main(void)
     run(2000);
     CHECK(synth_active_voices() == 0);
 
+    /* the parts' levels: Keys at 50 is a quarter as loud (-12 dB); Loop's level leaves Keys alone */
+    sounds(1, 1, 1);
+    on(60, 100); run(40); const float full = run(40); off(60); run(400);
+    synth_set(SET_LVL_KEYS, 50); run(2);
+    on(60, 100); run(40); const float quarter = run(40); off(60); run(400);
+    CHECK(fabsf(quarter / full - 0.25f) < 0.02f);
+    synth_set(SET_LVL_KEYS, 100); synth_set(SET_LVL_LOOP, 0); run(2);
+    on(60, 100); run(40); CHECK(fabsf(run(40) / full - 1.0f) < 0.02f); off(60); run(400);
+    synth_set(SET_LVL_KEYS, 0); run(2);
+    on(60, 100); CHECK(run(80) < 1e-4f); off(60); run(400);
+    synth_set(SET_LVL_KEYS, 100); synth_set(SET_LVL_LOOP, 100);
+
     printf(fails ? "%d failed\n" : "all passed\n", fails);
     return fails != 0;
 }

@@ -90,6 +90,7 @@ typedef struct {
     int enc;                                    /* the main encoder's steps since the screen looked (+ clockwise) */
     unsigned enc_press;                         /* and its presses */
     unsigned tr_play, tr_stop, tr_rec, tr_metro;   /* the transport buttons' presses since the screen looked */
+    unsigned part_next;                         /* CC 24's presses: the next part */
     uint32_t taps[4];                           /* Tap: when the last few came (ms), oldest first ... */
     unsigned ntaps;                             /* ... and how many since the screen looked */
     midi_msg_t last;                            /* the last controller or program change, on any port ... */
@@ -105,6 +106,7 @@ typedef struct {
 #define TR_REC_CC 22
 #define TR_TAP_CC 23
 #define TR_METRO_CC 27
+#define PART_CC 24                              /* another of its buttons: the next part (Keys, Loop, Steps) */
 
 static mon_t s_m;                               /* written by the USB task, under the lock */
 
@@ -151,6 +153,7 @@ void ui_midi(const midi_msg_t *m)
         else if (m->d2 >= 64 && m->d1 == TR_STOP_CC) s_m.tr_stop++;
         else if (m->d2 >= 64 && m->d1 == TR_REC_CC) s_m.tr_rec++;
         else if (m->d2 >= 64 && m->d1 == TR_METRO_CC) s_m.tr_metro++;
+        else if (m->d2 >= 64 && m->d1 == PART_CC) s_m.part_next++;
         else if (m->d2 >= 64 && m->d1 == TR_TAP_CC) {     /* the time now: the screen may look a little later */
             if (s_m.ntaps == 4) { memmove(s_m.taps, s_m.taps + 1, 3 * sizeof(s_m.taps[0])); s_m.ntaps = 3; }
             s_m.taps[s_m.ntaps++] = lv_tick_get();
@@ -659,13 +662,14 @@ static void knob_strip(lv_obj_t *p, int x, int y, int w, int h)
     }
 }
 
-static void part_tap(lv_event_t *e)
+static void part_select(int p)
 {
-    s_sel = (int)(intptr_t)lv_event_get_user_data(e);
+    s_sel = p;
     synth_select_part(s_sel);                       /* the editor's changes go to it */
     s_view = -1;
     show_patch();
 }
+static void part_tap(lv_event_t *e) { part_select((int)(intptr_t)lv_event_get_user_data(e)); }
 
 static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 {
@@ -785,6 +789,25 @@ static void fx_show(int id)
         lv_slider_set_value(s_fx_sl[id], synth_get(id), LV_ANIM_OFF);
 }
 
+/* the parts' levels on the main screen */
+static lv_obj_t *s_lvl_sl[SYNTH_PARTS], *s_lvl_v[SYNTH_PARTS];
+static void level_show(int k)
+{
+    if (!s_lvl_sl[k]) return;
+    char b[16];
+    synth_set_text(SET_LVL_KEYS + k, b, sizeof(b));
+    lv_label_set_text(s_lvl_v[k], b);
+    const int v = synth_get(SET_LVL_KEYS + k);
+    if (!lv_obj_has_state(s_lvl_sl[k], LV_STATE_PRESSED) && lv_slider_get_value(s_lvl_sl[k]) != v)
+        lv_slider_set_value(s_lvl_sl[k], v, LV_ANIM_OFF);
+}
+static void level_cb(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    synth_set(SET_LVL_KEYS + k, lv_slider_get_value(lv_event_get_target_obj(e)));
+    level_show(k);
+}
+
 /* from refresh(): the knobs may have moved something; keep it a few seconds after the last change */
 static void fx_follow(void)
 {
@@ -793,6 +816,7 @@ static void fx_follow(void)
     s_fx_seen = c;
     for (int i = 0; i < SET_COUNT; i++) fx_show(i);
     for (int k = 0; k < 9; k++) strip_show(k);
+    for (int k = 0; k < SYNTH_PARTS; k++) level_show(k);
     if (c == s_fx_saved) return;
     s_fx_saved = c;
     if (s_fx_timer) lv_timer_reset(s_fx_timer);
@@ -988,6 +1012,7 @@ static void refresh(lv_timer_t *t)
     s_m.enc = 0;
     s_m.enc_press = 0;
     s_m.tr_play = s_m.tr_stop = s_m.tr_rec = s_m.tr_metro = 0;
+    s_m.part_next = 0;
     s_m.ntaps = 0;
     UNLOCK();
     transport_buttons(&m);
@@ -1003,6 +1028,7 @@ static void refresh(lv_timer_t *t)
     if (!editor_is_open()) {                        /* the main encoder: voices, and a press for the next bank */
         if (m.enc) encoder_voice(m.enc);
         if (m.enc_press) encoder_bank();
+        if (m.part_next % SYNTH_PARTS && !s_browser) part_select((s_sel + (int)(m.part_next % SYNTH_PARTS)) % SYNTH_PARTS);
     }
     editor_tick();
     seen = m.changes;
@@ -1202,6 +1228,25 @@ void ui_start(void)
     s_spk_v = kit_text(scr, 796, yb, &lv_font_montserrat_12, C_TEXT, "60 %");
     lv_obj_set_width(s_spk_v, 200);
     lv_obj_set_style_text_align(s_spk_v, LV_TEXT_ALIGN_RIGHT, 0);
+
+    /* the parts' levels, each in its part's colour */
+    for (int k = 0; k < SYNTH_PARTS; k++) {
+        const int gx = 16 + k * 334, y = 516;      /* (below the limiter's figure) */
+        char b[24];
+        snprintf(b, sizeof(b), "%s LEVEL", k == SYNTH_KEYS ? "KEYS" : k == SYNTH_LOOP ? "LOOP" : "STEPS");
+        kit_text(scr, gx, y, &lv_font_montserrat_12, PART_COLOUR[k], b);
+        s_lvl_sl[k] = kit_slider(scr, gx + 96, y + 6, 150, 0, 127, synth_get(SET_LVL_KEYS + k), level_cb);
+        lv_obj_set_height(s_lvl_sl[k], 5);
+        lv_obj_set_style_pad_all(s_lvl_sl[k], 4, LV_PART_KNOB);
+        lv_obj_set_style_bg_color(s_lvl_sl[k], lv_color_hex(PART_COLOUR[k]), LV_PART_INDICATOR);
+        lv_obj_set_ext_click_area(s_lvl_sl[k], 14);
+        lv_obj_remove_event_cb(s_lvl_sl[k], level_cb);
+        lv_obj_add_event_cb(s_lvl_sl[k], level_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
+        s_lvl_v[k] = kit_text(scr, gx + 256, y, &lv_font_montserrat_12, C_TEXT, "");
+        lv_obj_set_width(s_lvl_v[k], 60);
+        lv_obj_set_style_text_align(s_lvl_v[k], LV_TEXT_ALIGN_RIGHT, 0);
+        level_show(k);
+    }
 
     /* bottom: how the sound is doing, each figure in its own place */
     kit_box(scr, 12, 540, 1000, 1, C_LINE);

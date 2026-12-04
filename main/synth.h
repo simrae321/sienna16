@@ -64,6 +64,7 @@ enum {
     SET_DECAY,
     SET_DETUNE,
     SET_VELOCITY,
+    SET_LVL_KEYS, SET_LVL_LOOP, SET_LVL_STEPS,      /* the parts' levels (in part order): 100 is 0 dB */
     SET_COUNT
 };
 void synth_set(int id, int v);
