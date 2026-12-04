@@ -20,6 +20,7 @@
 #include "bank.h"
 #include "syx.h"
 #include "editor.h"
+#include "loop_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -99,7 +100,8 @@ static mon_t s_m;                               /* written by the USB task, unde
 void ui_midi(const midi_msg_t *m)
 {
     if (m->status >= 0xF8) return;                  /* clock */
-    if (MIDI_TYPE(m) == MIDI_CC || MIDI_TYPE(m) == MIDI_PROGRAM) {   /* for the readout: any port */
+    if (MIDI_TYPE(m) == MIDI_CC || MIDI_TYPE(m) == MIDI_PROGRAM      /* for the readout: any port, and */
+        || (m->cable != 0 && (MIDI_TYPE(m) == MIDI_NOTE_ON || MIDI_TYPE(m) == MIDI_NOTE_OFF))) {   /* buttons sending notes */
         LOCK();
         s_m.last = *m;
         s_m.last_n++;
@@ -883,6 +885,7 @@ static void refresh(lv_timer_t *t)
     if (s_voice_waiting) s_voice_waiting = !synth_set_patch(s_voice);   /* the synth hadn't taken the last one */
     fx_follow();                                    /* the knobs, and keeping the effects */
     strip_fade();
+    loop_ui_tick();                                 /* the loop: its button, its page, its settings */
     mon_t m;
     LOCK();
     if (s_m.changes == seen) { UNLOCK(); return; }
@@ -942,7 +945,10 @@ static bool midi_readout(const usb_midi_status_t *st, char *b, size_t cap)
         seen_n = n;
         if (MIDI_TYPE(&last) == MIDI_CC)
             snprintf(text, sizeof(text), "CC %u = %u   ch %u   port %u", last.d1, last.d2, MIDI_CHAN(&last) + 1, last.cable + 1);
-        else snprintf(text, sizeof(text), "Program %u   ch %u   port %u", last.d1, MIDI_CHAN(&last) + 1, last.cable + 1);
+        else if (MIDI_TYPE(&last) == MIDI_PROGRAM)
+            snprintf(text, sizeof(text), "Program %u   ch %u   port %u", last.d1, MIDI_CHAN(&last) + 1, last.cable + 1);
+        else snprintf(text, sizeof(text), "Note %u %s   ch %u   port %u", last.d1,
+                      MIDI_TYPE(&last) == MIDI_NOTE_ON && last.d2 ? "on" : "off", MIDI_CHAN(&last) + 1, last.cable + 1);
         at = lv_tick_get();
         showing = true;
     }
@@ -1002,6 +1008,7 @@ void ui_start(void)
     memset(s_shown_vel, 0, sizeof(s_shown_vel));
 
     fx_load();                                      /* the effects and macros as they were left */
+    loop_ui_load();                                 /* and the loop's settings */
     s_fx_seen = s_fx_saved = synth_settings_changed();
     ui_lock(-1);
     lv_obj_t *scr = lv_screen_active();
@@ -1017,7 +1024,8 @@ void ui_start(void)
     lv_obj_t *v = kit_text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    kit_text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 6: the patch editor.");
+    kit_text(scr, 220, 20, &lv_font_montserrat_16, C_TEXT, "Step 7: the loop recorder.");
+    loop_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120, 10, 120, 44);
     kit_button(scr, 1024 - 16 - 110 - 140, 10, 140, 44, "Effects", fx_open, NULL);
     kit_button(scr, 1024 - 16 - 110 - 140 - 10 - 120, 10, 120, 44, "Edit", edit_open, NULL);
 

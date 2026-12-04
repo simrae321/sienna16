@@ -23,6 +23,12 @@ While the editor is open the KeyLab follows it: each page's knobs are marked K1-
 faders 1-4 set the shown envelope's rates and 5-8 its levels. Knobs and faders a page doesn't use keep
 their usual jobs, and fader 9 stays volume.
 
+**The loop recorder:** the Loop button opens a page to record what you play (notes, the pedal, the
+bend and the wheel) against a tempo, in a loop of 1 to 8 bars that plays round and round. Record
+gives a bar of count-in; the first time round makes the loop, and Record while it plays adds a layer
+on top. Undo takes off the last layer. A metronome clicks on every beat (louder on the bar), and
+notes can be quantised to eighths or sixteenths as they're recorded.
+
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*
 2. **The FM engine:** six operators, all 32 DX7 algorithms, feedback and 8-stage envelopes. *Done.*
@@ -30,7 +36,8 @@ their usual jobs, and fader 9 stays volume.
 4. **The rest of the voice:** keyboard scaling, velocity, the LFO and the pitch envelope, and a faster engine. *Done.*
 5. **Macros and effects:** a few overall controls (brightness, attack, release) and a chorus, delay and reverb. *Done.*
 6. **The patch editor.** *Done,* with the KeyLab's knobs and faders following its pages.
-7. **Later:** recording to the card, and a step sequencer.
+7. **The loop recorder and metronome.** *Done.*
+8. **Next:** a step sequencer (from Amber 16).
 
 ## Hardware
 - **The board:** Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4 revision 3 or later, 32 MB flash,
@@ -65,12 +72,14 @@ algorithms, feedback) and writes `patches.wav`, a demo of the built-in sounds.
 
 ```
 cd test
-cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c -lm -o fm_test
+cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c ../main/looper.c -lm -o fm_test
 ./fm_test
-cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c -lm -o synth_test
+cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/looper.c -lm -o synth_test
 ./synth_test
-cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c -lm -o fx_test
+cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c -lm -o fx_test
 ./fx_test
+cc -O2 -I../main looper_test.c ../main/looper.c -lm -o looper_test
+./looper_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c -lm -o syx_test
 ./syx_test
 ```
