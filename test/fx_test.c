@@ -62,9 +62,11 @@ int main(void)
     fresh(P);
     CHECK(synth_get(SET_BRIGHT) == 64 && synth_get(SET_CHORUS) == 0 && synth_get(SET_REV_TIME) == 60);
     unsigned c = synth_settings_changed();
-    static const int ccs[9] = { 74, 71, 76, 77, 93, 18, 19, 16, 17 };
-    static const int ids[9] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_CHORUS, SET_DLY_LEVEL, SET_DLY_TIME, SET_DLY_FB, SET_REV_LEVEL, SET_REV_TIME };
-    for (int k = 0; k < 9; k++) {
+    /* knobs 1-9: the macros and the width; faders 1-8: the effects */
+    static const int ccs[17] = { 74, 71, 76, 77, 93, 18, 19, 16, 17, 73, 75, 79, 72, 80, 81, 82, 83 };
+    static const int ids[17] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_VIBRATO, SET_VIB_SPEED, SET_DECAY, SET_DETUNE, SET_VELOCITY, SET_WIDTH,
+                                 SET_CHORUS, SET_CHORUS_RATE, SET_DLY_LEVEL, SET_DLY_TIME, SET_DLY_FB, SET_REV_LEVEL, SET_REV_TIME, SET_REV_TONE };
+    for (int k = 0; k < 17; k++) {
         msg(0xB0, ccs[k], 100 + k);
         run(1.0 / 750);
         CHECK(synth_get(ids[k]) == 100 + k);
@@ -203,6 +205,107 @@ int main(void)
         printf("attack 64 -> 32: %.3f s -> %.3f s (x%.1f, expected x8); release 64 -> 127: %.3f s -> %.3f s (x%.2f, expected x0.125)\n",
                ta[0], ta[1], ta[1] / ta[0], tr[0], tr[1], tr[1] / tr[0]);
         CHECK(fabs(ta[1] / ta[0] / 8 - 1) < 0.25 && fabs(tr[1] / tr[0] * 8 - 1) < 0.25);
+    }
+
+    /* ---- decay: 7 quarter-octave steps slower is 2^(7/4) = 3.36 times as long to die away (stage 2) */
+    {
+        fm_init_voice(P);
+        P[fm_op_offset(1, FM_OP_R2)] = 60;
+        P[fm_op_offset(1, FM_OP_L2)] = 0;
+        P[fm_op_offset(1, FM_OP_L3)] = 0;
+        double td[2];
+        int v[2] = { 64, 43 };                      /* 43: 21 below the centre: 21 * 24 / 64 = 7 steps */
+        for (int k = 0; k < 2; k++) {
+            fresh(P);
+            synth_set(SET_DECAY, v[k]);
+            msg(0x90, 69, 100);
+            run(6.0);
+            int i = 4800;
+            while (i < wn - 480 && rms(WL, i, 480) > 0.0625 * 0.707 * 0.01) i += 48;
+            td[k] = (double)i / FS;
+            msg(0x80, 69, 0);
+        }
+        printf("decay 64 -> 43: %.3f s -> %.3f s (x%.2f, expected x3.36)\n", td[0], td[1], td[1] / td[0]);
+        CHECK(fabs(td[1] / td[0] / 3.36 - 1) < 0.1);
+    }
+
+    /* ---- vibrato: the macro bends a plain sine by up to 60 cents either way, at the LFO's speed,
+     * which the Vibrato speed macro doubles */
+    {
+        double cents[2], rate[2];
+        for (int k = 0; k < 2; k++) {
+            fm_init_voice(P);
+            P[FM_LPMS] = 0;                         /* the patch itself: no vibrato at all */
+            fresh(P);
+            synth_set(SET_VIBRATO, 127);
+            synth_set(SET_VIB_SPEED, k ? 96 : 64);
+            msg(0x90, 69, 100);
+            run(4.0);
+            /* the period of each cycle, from upward zero crossings (interpolated) */
+            static double per[4000];
+            int np = 0;
+            double last = -1;
+            for (int i = FS / 2; i < wn && np < 4000; i++)
+                if (WL[i - 1] < 0 && WL[i] >= 0) {
+                    double t = (i - 1) + WL[i - 1] / (WL[i - 1] - WL[i]);
+                    if (last >= 0) per[np++] = t - last;
+                    last = t;
+                }
+            double lo = 1e9, hi = 0, mean = 0;
+            for (int i = 0; i < np; i++) { if (per[i] < lo) lo = per[i]; if (per[i] > hi) hi = per[i]; mean += per[i]; }
+            mean /= np;
+            cents[k] = 1200 * log2(hi / lo) / 2;
+            int crossings = 0;                      /* how often the period swings through its mean */
+            for (int i = 1; i < np; i++) if ((per[i - 1] - mean) * (per[i] - mean) < 0) crossings++;
+            rate[k] = crossings / 2.0 / (np * mean / FS);
+            msg(0x80, 69, 0);
+        }
+        printf("vibrato 127: +-%.0f cents (expected about 60); speed 64 -> 96: %.2f Hz -> %.2f Hz (x%.2f, expected x2)\n",
+               cents[0], rate[0], rate[1], rate[1] / rate[0]);
+        CHECK(cents[0] > 50 && cents[0] < 70);
+        CHECK(fabs(rate[1] / rate[0] / 2 - 1) < 0.2);
+    }
+
+    /* ---- detune: two carriers in unison (algorithm 32) beat when the operators are pulled apart */
+    {
+        double swing[2];
+        for (int k = 0; k < 2; k++) {
+            fm_init_voice(P);
+            P[FM_ALG] = 31;
+            P[fm_op_offset(2, FM_OP_OL)] = 99;
+            fresh(P);
+            synth_set(SET_DETUNE, k ? 127 : 0);
+            msg(0x90, 69, 100);
+            run(2.0);
+            double lo = 1e9, hi = 0;
+            for (int i = FS / 2; i + 960 < wn; i += 480) { double r = rms(WL, i, 960); if (r < lo) lo = r; if (r > hi) hi = r; }
+            swing[k] = hi / (lo + 1e-9);
+            msg(0x80, 69, 0);
+        }
+        printf("detune off -> 127: two carriers' level swings x%.2f -> x%.1f\n", swing[0], swing[1]);
+        CHECK(swing[0] < 1.05 && swing[1] > 4);
+    }
+
+    /* ---- velocity: none, every note the same; as the patch; double, soft notes softer still */
+    {
+        double ratio[3];
+        int v[3] = { 0, 64, 127 };
+        for (int k = 0; k < 3; k++) {
+            fm_init_voice(P);
+            P[fm_op_offset(1, FM_OP_KVS)] = 4;
+            double lv[2];
+            for (int h = 0; h < 2; h++) {
+                fresh(P);
+                synth_set(SET_VELOCITY, v[k]);
+                msg(0x90, 69, h ? 127 : 40);
+                run(0.5);
+                lv[h] = rms(WL, FS / 4, FS / 4);
+                msg(0x80, 69, 0);
+            }
+            ratio[k] = db(lv[1]) - db(lv[0]);
+        }
+        printf("velocity 0, 64, 127: hard over soft %.1f dB, %.1f dB, %.1f dB\n", ratio[0], ratio[1], ratio[2]);
+        CHECK(fabs(ratio[0]) < 0.1 && ratio[1] > 3 && fabs(ratio[2] / ratio[1] - 2) < 0.2);
     }
 
     /* ---- the click guard: on (as it starts), INIT VOICE takes at least 3 ms to reach full and to

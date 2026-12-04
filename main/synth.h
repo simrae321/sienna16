@@ -49,6 +49,11 @@ enum {
     SET_REV_LEVEL, SET_REV_TIME, SET_REV_TONE,
     SET_CLICK_GUARD,                                /* 0: off; otherwise on */
     SET_WIDTH,                                      /* the stereo spread by key: 0 is mono (last, so older saved settings still load) */
+    SET_VIBRATO,                                    /* the performance macros (knobs 4-8, step 9): added later, so last */
+    SET_VIB_SPEED,
+    SET_DECAY,
+    SET_DETUNE,
+    SET_VELOCITY,
     SET_COUNT
 };
 void synth_set(int id, int v);

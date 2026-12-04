@@ -129,6 +129,10 @@ float fm_lfo_value(void);                               /* 0..1, for the tests *
  * (256 to a doubling of its depth); attack_q and release_q to its envelope's rate 1 and rate 4 (four
  * to a doubling of speed; negative: slower). From the audio task. */
 void fm_macros(float brightness_steps, int attack_q, int release_q);
+/* The performance macros (the knobs): decay_q is added to rates 2 and 3 as attack_q is to rate 1; a
+ * vibrato of so many cents on top of the patch's, at the LFO's speed times vibrato_speed; operators
+ * detuned by up to detune_cents, alternately sharp and flat; the velocity's effect times velocity. */
+void fm_play_macros(int decay_q, float vibrato_cents, float vibrato_speed, float detune_cents, float velocity);
 /* The click guard: a carrier's level may change by at most full scale in 3 ms, so notes can't start
  * or stop with a click (modulators are left alone). Off after fm_init, as the DX7 is; the synth
  * turns it on unless the setting is off. */

@@ -160,6 +160,11 @@ static int qrate(int rate, int add)
 /* the macros (step 5): on every patch, without changing it */
 static float s_bright_u;                        /* added to every modulator's level */
 static int s_attack_q, s_release_q;             /* added to the attack (rate 1) and release (rate 4) */
+static int s_decay_q;                           /* added to the decay (rates 2 and 3) */
+static float s_vib_oct;                         /* the Vibrato macro: a sine at the LFO's speed, in octaves */
+static float s_lfo_mul = 1.0f;                  /* the Vibrato speed macro: times the LFO's speed */
+static float s_det_mul[6] = { 1, 1, 1, 1, 1, 1 };   /* the Detune macro: each operator a little off */
+static float s_vel_mul = 1.0f;                  /* the Velocity macro: times the velocity's effect */
 
 /* The click guard (step 5): a carrier's gain may change by at most full scale in 3 ms, so a note
  * can't start or stop with a step. INT32_MAX: off. */
@@ -174,6 +179,16 @@ void fm_macros(float brightness_steps, int attack_q, int release_q)
     s_bright_u = brightness_steps;
     s_attack_q = attack_q;
     s_release_q = release_q;
+}
+
+void fm_play_macros(int decay_q, float vibrato_cents, float vibrato_speed, float detune_cents, float velocity)
+{
+    s_decay_q = decay_q;
+    s_vib_oct = vibrato_cents / 1200.0f;
+    s_lfo_mul = vibrato_speed;
+    static const float spread[6] = { 1.0f, -1.0f, 0.7f, -0.7f, 0.4f, -0.4f };   /* op 1 sharp, op 2 flat ... */
+    for (int k = 0; k < 6; k++) s_det_mul[k] = exp2f(spread[k] * detune_cents / 1200.0f);
+    s_vel_mul = velocity;
 }
 float fm_rate_per_s(int rate, int add)
 {
@@ -193,7 +208,7 @@ static void env_stage(fm_env_t *e, const uint8_t *p, int stage)
     if (stage > 3) return;
     e->target = env_target(e, p[FM_OP_L1 + stage]);
     e->rising = e->target > e->level;
-    const int macro = stage == 0 ? s_attack_q : stage == 3 ? s_release_q : 0;
+    const int macro = stage == 0 ? s_attack_q : stage == 3 ? s_release_q : s_decay_q;
     e->rate = fm_rate_per_s(p[FM_OP_R1 + stage], e->qrate_add + macro) / s_fs;
 }
 
@@ -274,6 +289,7 @@ static struct {
     uint8_t wave, sync, rnd;
     float pmd, amd;                             /* depths, 0..127 */
     float value;                                /* 0..1, this block */
+    float sine;                                 /* -1..1, a sine at the same speed (the Vibrato macro) */
     float wheel;                                /* the mod wheel, as a depth 0..127 */
 } s_lfo;
 
@@ -312,9 +328,10 @@ float fm_lfo_value(void) { return s_lfo.value; }
 void fm_lfo_block(void)
 {
     const uint32_t before = s_lfo.phase;
-    s_lfo.phase += s_lfo.inc;
+    s_lfo.phase += s_lfo_mul == 1.0f ? s_lfo.inc : (uint32_t)((float)s_lfo.inc * s_lfo_mul);
     const uint32_t p = s_lfo.phase;
     const float x = (float)p * (1.0f / 4294967296.0f);  /* 0..1 through the cycle */
+    s_lfo.sine = s_vib_oct > 0.0f ? sinf(2.0f * (float)M_PI * x) : 0.0f;
     switch (s_lfo.wave) {
     case 0: s_lfo.value = x < 0.5f ? 2.0f * x : 2.0f - 2.0f * x; break;                  /* triangle */
     case 1: s_lfo.value = (float)((~p ^ 0x80000000u) >> 8) * (1.0f / 16777216.0f); break; /* saw down */
@@ -370,6 +387,7 @@ void fm_init(float fs)
     for (int i = 0; i < SINE_N; i++) s_dsin[i] = s_sin[(i + 1) & (SINE_N - 1)] - s_sin[i];
     memset(&s_lfo, 0, sizeof(s_lfo));
     fm_macros(0.0f, 0, 0);
+    fm_play_macros(0, 0.0f, 1.0f, 0.0f, 1.0f);
     uint8_t init[FM_VOICE_SIZE];
     fm_init_voice(init);
     fm_lfo_patch(init);
@@ -389,7 +407,7 @@ static void op_setup(fm_op_t *o, const uint8_t *p, int n, int vel)
     o->env.qrate_add = (p[FM_OP_RS] * x) >> 3;
     int ol = fm_scale_level(p[FM_OP_OL]) + fm_level_scaling(p, n);
     ol = (ol > 127 ? 127 : ol) << 5;
-    ol += fm_velocity_offset(vel, p[FM_OP_KVS] & 7);
+    ol += (int)lroundf((float)fm_velocity_offset(vel, p[FM_OP_KVS] & 7) * s_vel_mul);
     o->env.out_level = (float)(ol < 0 ? 0 : ol);
     o->base_inc = hz_inc(op_hz(p, n));
     if (p[FM_OP_MODE]) o->inc = to_inc(o->base_inc);
@@ -481,7 +499,8 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
     const int pms = s_pms[patch[FM_LPMS] & 7];
     float pmd = s_lfo.pmd * dl;
     if (s_lfo.wheel > pmd) pmd = s_lfo.wheel;   /* the wheel: as if the depth were turned up */
-    const float vib = pmd * (float)pms * (lfo - 0.5f) * (1.0f / 32768.0f);   /* octaves */
+    const float vib = pmd * (float)pms * (lfo - 0.5f) * (1.0f / 32768.0f)   /* octaves */
+                    + s_vib_oct * s_lfo.sine;                                 /* and the Vibrato macro */
     penv_run(&v->penv, patch, FM_BLOCK);
     const float ratio = v->bend * exp2f(v->penv.level + vib);
     const float amod = s_lfo.amd * dl * lfo * (1.0f / 127.0f);              /* 0..1 */
@@ -502,7 +521,7 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
             else if (g < g0[k] && g0[k] - g > s_guard) g = g0[k] - s_guard;
         }
         g1[k] = o->gain = g;
-        if (!p[FM_OP_MODE]) o->inc = to_inc(o->base_inc * ratio);
+        if (!p[FM_OP_MODE]) o->inc = to_inc(o->base_inc * ratio * s_det_mul[k]);
         if ((a->carriers & (1u << k)) && (o->env.stage < 4 || g1[k] > 0)) sounding = true;
     }
 
