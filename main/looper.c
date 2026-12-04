@@ -51,6 +51,8 @@ static float s_fs = 48000.0f;
 static volatile loop_state_t s_state;
 static double s_pos;                            /* ticks from the start of the loop (or of the count-in) */
 static volatile uint32_t s_pos_shown, s_len_shown;
+static double s_abs, s_tr_from, s_tr_to;        /* the transport since it started (for the sequencer) */
+static bool s_tr_run;
 static bool s_played_on[128];                   /* notes the loop has started and not stopped */
 static bool s_rec_on[128];                      /* notes recorded on (this pass) and not yet off */
 static int32_t s_rec_shift[128];                /* how far quantising moved each one's start */
@@ -242,7 +244,7 @@ void looper_block(int frames, looper_emit_t emit)
         }
     }
     if (cmd & CMD_PLAY_STOP) {
-        if (s_state == LOOP_STOPPED) { s_state = LOOP_PLAYING; s_pos = 0; s_pi = 0; }
+        if (s_state == LOOP_STOPPED) { s_state = LOOP_PLAYING; s_pos = 0; s_pi = 0; s_abs = 0; }
         else {
             if (recording()) close_pass((uint32_t)s_pos % len);
             silence(emit);
@@ -262,12 +264,17 @@ void looper_block(int frames, looper_emit_t emit)
 
     const double tps = ticks_per_sample();
     const double from = s_pos, to = s_pos + tps * frames;
+    s_tr_run = false;
     if (s_state == LOOP_STOPPED) { s_click_at = -1; s_pos_shown = 0; s_len_shown = len; return; }
     if (s_state == LOOP_COUNT_IN) {
         const uint32_t bar = bar_len();
         schedule_click(from, to, tps, bar, true);
         if (to >= bar) {                        /* the count-in is over: record from the top */
             s_pos = to - bar;
+            s_abs = s_pos;                      /* the transport starts with the recording */
+            s_tr_from = 0;
+            s_tr_to = s_abs;
+            s_tr_run = true;
             s_state = s_nev ? LOOP_OVERDUB : LOOP_RECORDING;
             s_pi = 0;
             while (s_pi < s_nev && s_ev[s_pi].tick < s_pos) play_event(s_pi++, emit);   /* (the block's last moment) */
@@ -278,6 +285,10 @@ void looper_block(int frames, looper_emit_t emit)
         return;
     }
 
+    s_tr_from = s_abs;                          /* the transport moves on */
+    s_abs += to - from;
+    s_tr_to = s_abs;
+    s_tr_run = true;
     /* playing (and recording): what's due between from and to, round the loop's end if need be */
     schedule_click(from, to, tps, bar_len(), false);
     double end = to;
@@ -302,6 +313,13 @@ void looper_block(int frames, looper_emit_t emit)
     } else s_pos = to;
     s_pos_shown = (uint32_t)s_pos;
     s_len_shown = len;
+}
+
+bool looper_transport(double *from, double *to)
+{
+    *from = s_tr_from;
+    *to = s_tr_to;
+    return s_tr_run;
 }
 
 void looper_click(float *left, float *right, int frames)

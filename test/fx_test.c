@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 S. Rae
  * SPDX-License-Identifier: Apache-2.0
  * PC test of the macros and effects (step 5), through the synth as the board runs it:
- *   cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c -lm -o fx_test && ./fx_test */
+ *   cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c -lm -o fx_test && ./fx_test */
 #include "synth.h"
 #include "fm.h"
 #include "fx.h"

@@ -40,6 +40,18 @@ static int s_ntaps;
 static bool s_dirty;
 static uint32_t s_dirty_at;
 
+static uint8_t s_saved[6];                      /* the settings as last saved or loaded */
+
+static void settings_now(uint8_t v[6])
+{
+    v[0] = (uint8_t)(looper_tempo() + 0.5f);
+    v[1] = (uint8_t)looper_bars();
+    v[2] = (uint8_t)looper_beats();
+    v[3] = (uint8_t)looper_quantise();
+    v[4] = looper_metronome() ? 1 : 0;
+    v[5] = (uint8_t)looper_click_level();
+}
+
 static void settings_changed(void) { s_dirty = true; s_dirty_at = lv_tick_get(); }
 
 void loop_ui_load(void)
@@ -59,14 +71,16 @@ void loop_ui_load(void)
     }
     nvs_close(h);
 #endif
+    settings_now(s_saved);
 }
 
 static void save(void)
 {
     s_dirty = false;
+    uint8_t v[6];
+    settings_now(v);
+    memcpy(s_saved, v, sizeof(v));
 #ifdef ESP_PLATFORM
-    const uint8_t v[6] = { (uint8_t)(looper_tempo() + 0.5f), (uint8_t)looper_bars(), (uint8_t)looper_beats(),
-                           (uint8_t)looper_quantise(), looper_metronome() ? 1 : 0, (uint8_t)looper_click_level() };
     nvs_handle_t h;
     if (nvs_open(LOOP_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "loop", v, sizeof(v));
@@ -403,5 +417,8 @@ void loop_ui_tick(void)
     }
     shown = st.state;
     shown_beat = st.beat;
+    uint8_t now[6];                             /* a setting changed from elsewhere (the Steps page's tempo) */
+    settings_now(now);
+    if (!s_dirty && memcmp(now, s_saved, sizeof(now))) settings_changed();
     if (s_dirty && lv_tick_elaps(s_dirty_at) > 3000) save();
 }
