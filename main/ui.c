@@ -84,9 +84,15 @@ typedef struct {
     uint8_t cc[128];                            /* controllers' last values ... */
     uint32_t cc_moved[4];                       /* ... and which have moved since the screen looked */
     unsigned changes;                           /* goes up with every message */
+    int enc;                                    /* the main encoder's steps since the screen looked (+ clockwise) */
+    unsigned enc_press;                         /* and its presses */
     midi_msg_t last;                            /* the last controller or program change, on any port ... */
     unsigned last_n;                            /* ... and how many there have been (for the readout) */
 } mon_t;
+
+/* The KeyLab's main encoder (in its Arturia mode): turning sends CC 114 relative to 64, pressing CC 115 */
+#define ENC_CC 114
+#define ENC_PRESS_CC 115
 
 static mon_t s_m;                               /* written by the USB task, under the lock */
 
@@ -113,6 +119,8 @@ void ui_midi(const midi_msg_t *m)
         else if (m->d1 == 64) s_m.pedal = m->d2;
         else if (m->d1 == 7 || m->d1 == 85) { s_m.volume = m->d2; s_m.vol_moves++; }
         else if (m->d1 == 120 || m->d1 == 123) memset(s_m.vel, 0, sizeof(s_m.vel));
+        else if (m->d1 == ENC_CC) s_m.enc += m->d2 - 64;            /* relative: 65 one step on, 63 one back */
+        else if (m->d1 == ENC_PRESS_CC && m->d2 >= 64) s_m.enc_press++;
         s_m.cc[m->d1 & 127] = m->d2;               /* for the editor: knobs and faders */
         s_m.cc_moved[(m->d1 & 127) >> 5] |= 1u << (m->d1 & 31);
         break;
@@ -349,7 +357,7 @@ static void step_patch(lv_event_t *e) { choose_voice(s_patch + (int)(intptr_t)lv
 /* the next bank that can be read, that way */
 static void step_bank(lv_event_t *e)
 {
-    const int d = (int)(intptr_t)lv_event_get_user_data(e), n = bank_count();
+    const int d = e ? (int)(intptr_t)lv_event_get_user_data(e) : 1, n = bank_count();   /* (no event: the encoder, forward) */
     for (int k = 1; k < n; k++)
         if (set_bank(((s_bank + d * k) % n + n) % n, 0)) return;
 }
@@ -830,6 +838,22 @@ static void speaker_cb(lv_event_t *e)
     lv_label_set_text(s_spk_v, b);
 }
 
+/* the main encoder: a turn steps through the bank's voices (as Voice < >), a press goes to the next
+ * bank (as Bank >); the browser, if open, follows */
+static void encoder_voice(int steps)
+{
+    choose_voice(s_patch + steps);
+    if (!s_browser) return;
+    if (s_view != s_bank) view_bank(s_bank);
+    else browser_show();
+}
+
+static void encoder_bank(void)
+{
+    step_bank((lv_event_t *)NULL);
+    if (s_browser) view_bank(s_bank);
+}
+
 static void refresh(lv_timer_t *t)
 {
     (void)t;
@@ -844,6 +868,8 @@ static void refresh(lv_timer_t *t)
     m = s_m;
     s_m.program = -1;
     memset(s_m.cc_moved, 0, sizeof(s_m.cc_moved));
+    s_m.enc = 0;
+    s_m.enc_press = 0;
     UNLOCK();
     /* the knobs and faders, while the editor has them: the page's, or else (a knob) the effects' */
     if (editor_is_open())
@@ -854,6 +880,10 @@ static void refresh(lv_timer_t *t)
             if (id >= 0) synth_set(id, m.cc[c]);
         }
     if (m.program >= 0 && !editor_is_open()) choose_voice(m.program);   /* a program change: that voice (not while editing) */
+    if (!editor_is_open()) {                        /* the main encoder: voices, and a press for the next bank */
+        if (m.enc) encoder_voice(m.enc);
+        if (m.enc_press) encoder_bank();
+    }
     editor_tick();
     seen = m.changes;
     for (int n = KEY_LO; n <= KEY_HI; n++)
