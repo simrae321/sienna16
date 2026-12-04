@@ -1,12 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 S. Rae
  * SPDX-License-Identifier: Apache-2.0
  * PC test of the synth's queue, voices, pedal, bend and volume, playing INIT VOICE (a sine):
- *   cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c -lm -o synth_test && ./synth_test */
+ *   cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c -lm -o synth_test && ./synth_test */
 #include "synth.h"
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
 #include "fm.h"
+#include "looper.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -248,6 +249,37 @@ int main(void)
             }
         }
         synth_set(SET_WIDTH, 0);
+    }
+
+    /* the loop recorder, through the whole synth: a note played over the count-in's end is recorded
+     * and sounds again the next time round, by itself; the metronome off means no click */
+    {
+        synth_init(48000);
+        synth_set(SET_WIDTH, 0);
+        msg(0, 0xB0, 7, 127);
+        looper_set_tempo(240);                  /* a 1 s loop of 4 beats; the count-in 1 s */
+        looper_set_bars(1);
+        looper_set_beats(4);
+        looper_set_metronome(false);
+        looper_set_click_level(0);
+        looper_record();
+        int b = 0;
+        for (; b < 750 + 188; b++) synth_render(L, R, 64);      /* 1 s of count-in, then 0.25 s */
+        msg(0, 0x90, 69, 100);
+        for (int k = 0; k < 188; k++, b++) synth_render(L, R, 64);
+        msg(0, 0x80, 69, 0);
+        for (; b < 1500 + 8; b++) synth_render(L, R, 64);       /* round to the top */
+        double quiet = 0, loud = 0;
+        for (; b < 1500 + 150; b++) { synth_render(L, R, 64); for (int i = 0; i < 64; i++) quiet += (double)L[i] * L[i]; }   /* 0.01-0.2 s */
+        for (; b < 1500 + 200; b++) synth_render(L, R, 64);
+        for (; b < 1500 + 340; b++) { synth_render(L, R, 64); for (int i = 0; i < 64; i++) loud += (double)L[i] * L[i]; }    /* 0.27-0.45 s: the note */
+        printf("the loop's second time round: silent before the note (%.2e), the note after (%.2e)\n", quiet, loud);
+        CHECK(quiet < 1e-6 && loud > 1.0);
+        looper_play_stop();
+        synth_render(L, R, 64);
+        looper_clear();
+        looper_set_click_level(80);
+        looper_set_metronome(true);
     }
 
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);

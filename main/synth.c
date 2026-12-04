@@ -9,6 +9,7 @@
 #include <math.h>
 #include "fm.h"
 #include "fx.h"
+#include "looper.h"
 
 #define QLEN 256                                        /* a power of two */
 
@@ -243,6 +244,7 @@ static float master_gain(int v)
 void synth_init(float fs)
 {
     fm_init(fs);
+    looper_init(fs);
     s_rate = fs;
     memset(s_v, 0, sizeof(s_v));
     s_qw = s_qr = 0;
@@ -468,9 +470,13 @@ void synth_render(float *L, float *R, int n)
     take_edits();
     apply_settings();                                   /* before the notes: they start with the settings as they are now */
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
-        if (s_q[s_qr & (QLEN - 1)].cable == 0) handle(&s_q[s_qr & (QLEN - 1)]);   /* not the KeyLab's DAW port */
+        if (s_q[s_qr & (QLEN - 1)].cable == 0) {        /* not the KeyLab's DAW port */
+            looper_input(&s_q[s_qr & (QLEN - 1)]);      /* (recorded, if the loop is recording) */
+            handle(&s_q[s_qr & (QLEN - 1)]);
+        }
         __atomic_store_n(&s_qr, s_qr + 1, __ATOMIC_RELEASE);
     }
+    looper_block(n, handle);                            /* the loop: what's due in this block */
     s_gain_to = master_gain(s_master);
     int active = 0;
     static float mono[FM_BLOCK], left[FM_BLOCK], right[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];   /* (static: the audio task's stack is small) */
@@ -501,6 +507,7 @@ void synth_render(float *L, float *R, int n)
     }
     for (int i = 0; i < SYNTH_VOICES; i++) active += s_v[i].fm.active;
     limit(L, R, n > LIM_MAX_BLOCK ? LIM_MAX_BLOCK : n);
+    looper_click(L, R, n);                              /* the metronome, after the limiter: it never ducks the music */
     s_active = active;
     s_clock += (uint32_t)n;
 }
