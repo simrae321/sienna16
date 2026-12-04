@@ -138,6 +138,24 @@ void synth_set_text(int id, char *b, int cap)
     }
 }
 
+void synth_set_short(int id, char *b, int cap)
+{
+    switch (id) {
+    case SET_BRIGHT:
+        if (s_set[id] == 64) snprintf(b, (size_t)cap, "patch");
+        else snprintf(b, (size_t)cap, "%+.0f dB", (double)(bright_steps() / 256.0f * 6.02f));
+        break;
+    case SET_ATTACK: case SET_RELEASE: {
+        int q = speed_q(id);
+        float f = powf(2.0f, (float)(q < 0 ? -q : q) / 4.0f);
+        if (q == 0) snprintf(b, (size_t)cap, "patch");
+        else snprintf(b, (size_t)cap, f < 9.95f ? "%.1fx %s" : "%.0fx %s", (double)f, q < 0 ? "slow" : "fast");
+        break;
+    }
+    default: synth_set_text(id, b, cap); break;
+    }
+}
+
 /* in the audio task: the settings into the voices and the effects */
 static void apply_settings(void)
 {

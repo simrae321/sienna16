@@ -241,7 +241,7 @@ static int s_bank, s_patch, s_view = -1;
 static uint8_t s_voice[FM_VOICE_SIZE];
 static bool s_voice_waiting;                    /* chosen, but not yet taken by the synth */
 static bool s_edited;                           /* changed in the editor since it was chosen */
-static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname, *s_op_role[FM_OPS], *s_op_freq[FM_OPS], *s_op_lvl[FM_OPS], *s_op_box[FM_OPS];
+static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname;
 static lv_timer_t *s_save_timer;
 
 static void *ps_alloc(size_t n)
@@ -294,21 +294,6 @@ static void save_later(void)
     }
 }
 
-static void op_freq_text(const uint8_t *v, int op, char *b, size_t cap)
-{
-    const uint8_t *o = v + fm_op_offset(op, 0);
-    if (o[FM_OP_MODE]) {
-        double hz = pow(10.0, (o[FM_OP_FC] & 3) + o[FM_OP_FF] * 0.01);
-        if (hz >= 1000) snprintf(b, cap, "%.2f kHz", hz / 1000);
-        else snprintf(b, cap, "%.*f Hz", hz < 10 ? 2 : hz < 100 ? 1 : 0, hz);
-    } else {
-        double r = (o[FM_OP_FC] ? o[FM_OP_FC] : 0.5) * (1 + o[FM_OP_FF] * 0.01);
-        snprintf(b, cap, "x %.2f", r);
-    }
-    int d = o[FM_OP_DET] - 7;
-    if (d) snprintf(b + strlen(b), cap - strlen(b), "  %+d", d);
-}
-
 static void show_patch(void)
 {
     char b[48];
@@ -324,25 +309,6 @@ static void show_patch(void)
     for (int op = 1; op <= FM_OPS; op++) c += fm_alg_carrier(alg, op);
     snprintf(b, sizeof(b), "Algorithm %d   Feedback %d   %d carrier%s", alg + 1, s_voice[FM_FB] & 7, c, c == 1 ? "" : "s");
     lv_label_set_text(s_palg, b);
-    for (int op = 1; op <= FM_OPS; op++) {
-        const bool car = fm_alg_carrier(alg, op);
-        const int ol = s_voice[fm_op_offset(op, FM_OP_OL)];
-        if (car) snprintf(b, sizeof(b), "OP%d  carrier", op);
-        else {
-            unsigned targets = 0;                       /* which operators it modulates */
-            for (int t = 1; t <= FM_OPS; t++) if (fm_alg_mods(alg, t) & (1u << (op - 1))) targets |= 1u << t;
-            int n = snprintf(b, sizeof(b), "OP%d  to", op);
-            for (int t = 1; t <= FM_OPS; t++) if (targets & (1u << t)) n += snprintf(b + n, sizeof(b) - n, " %d", t);
-        }
-        if (fm_alg_fb_op(alg) == op && (s_voice[FM_FB] & 7)) snprintf(b + strlen(b), sizeof(b) - strlen(b), fm_alg_fb_src(alg) == op ? "  fb" : "  fb loop");
-        lv_label_set_text(s_op_role[op - 1], b);
-        op_freq_text(s_voice, op, b, sizeof(b));
-        lv_label_set_text(s_op_freq[op - 1], b);
-        snprintf(b, sizeof(b), "%d", ol);
-        lv_label_set_text(s_op_lvl[op - 1], b);
-        lv_obj_set_style_border_color(s_op_box[op - 1], lv_color_hex(car ? C_ACCENT : C_LINE), 0);
-        lv_obj_set_style_text_color(s_op_lvl[op - 1], lv_color_hex(ol ? (car ? C_ACCENT : C_TEXT) : C_DIM), 0);
-    }
 }
 
 static void choose_voice(int i)
@@ -522,6 +488,83 @@ static void browser_open(lv_event_t *e)
     if (s_bbtn) lv_obj_scroll_to_view(s_bbtn[s_bank], LV_ANIM_OFF);
 }
 
+/* ------------------------------------------------------------ the knob strip
+ * The KeyLab's nine knobs, left to right: each one's setting, to see and to drag. The tile of the one
+ * that moved last lights up for a moment. */
+static const int8_t STRIP_SET[9] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_CHORUS, SET_DLY_LEVEL,
+                                     SET_DLY_TIME, SET_DLY_FB, SET_REV_LEVEL, SET_REV_TIME };
+static const char *const STRIP_NAME[9] = { "Brightness", "Attack", "Release", "Chorus", "Delay",
+                                           "Delay time", "Repeats", "Reverb", "Rev. time" };
+static lv_obj_t *s_kt[9], *s_kt_val[9], *s_kt_sl[9];
+static int s_kt_last[9];
+static uint32_t s_kt_lit_at[9];
+static bool s_kt_lit[9];
+#define STRIP_LIT_MS 1200
+
+static void strip_show(int k)
+{
+    const int id = STRIP_SET[k], v = synth_get(id);
+    char b[24];
+    synth_set_short(id, b, sizeof(b));
+    lv_label_set_text(s_kt_val[k], b);
+    if (!lv_obj_has_state(s_kt_sl[k], LV_STATE_PRESSED) && lv_slider_get_value(s_kt_sl[k]) != v)
+        lv_slider_set_value(s_kt_sl[k], v, LV_ANIM_OFF);
+    if (v != s_kt_last[k]) {                        /* moved: light it up */
+        s_kt_last[k] = v;
+        s_kt_lit_at[k] = lv_tick_get();
+        s_kt_lit[k] = true;
+        lv_obj_set_style_border_color(s_kt[k], lv_color_hex(C_ACCENT), 0);
+    }
+}
+
+static void strip_fade(void)                        /* from refresh(): put out the lights in time */
+{
+    for (int k = 0; k < 9; k++)
+        if (s_kt_lit[k] && lv_tick_elaps(s_kt_lit_at[k]) > STRIP_LIT_MS) {
+            s_kt_lit[k] = false;
+            lv_obj_set_style_border_color(s_kt[k], lv_color_hex(C_LINE), 0);
+        }
+}
+
+static void strip_cb(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    synth_set(STRIP_SET[k], lv_slider_get_value(lv_event_get_target_obj(e)));
+    strip_show(k);
+}
+
+static void knob_strip(lv_obj_t *p, int x, int y, int w, int h)
+{
+    const int gap = 8, tw = (w - 8 * gap) / 9;
+    for (int k = 0; k < 9; k++) {
+        lv_obj_t *t = kit_box(p, x + k * (tw + gap), y, tw, h, C_BG);
+        lv_obj_set_style_radius(t, 6, 0);
+        lv_obj_set_style_border_width(t, 2, 0);
+        lv_obj_set_style_border_color(t, lv_color_hex(C_LINE), 0);
+        s_kt[k] = t;
+        lv_obj_t *n = kit_text(t, 8, 3, &lv_font_montserrat_12, C_DIM, STRIP_NAME[k]);
+        lv_obj_set_width(n, tw - 30);
+        lv_label_set_long_mode(n, LV_LABEL_LONG_CLIP);
+        char kn[4];
+        snprintf(kn, sizeof(kn), "%d", k + 1);      /* the knob's number */
+        lv_obj_t *num = kit_text(t, 0, 3, &lv_font_montserrat_12, C_DIM, kn);
+        lv_obj_set_width(num, tw - 8);
+        lv_obj_set_style_text_align(num, LV_TEXT_ALIGN_RIGHT, 0);
+        s_kt_val[k] = kit_text(t, 8, 17, &lv_font_montserrat_16, C_TEXT, "");
+        lv_obj_set_width(s_kt_val[k], tw - 12);
+        lv_label_set_long_mode(s_kt_val[k], LV_LABEL_LONG_CLIP);
+        lv_obj_t *sl = kit_slider(t, 10, h - 12, tw - 20, 0, 127, synth_get(STRIP_SET[k]), strip_cb);
+        lv_obj_set_height(sl, 5);
+        lv_obj_set_style_pad_all(sl, 3, LV_PART_KNOB);
+        lv_obj_set_ext_click_area(sl, 24);           /* the whole tile, near enough */
+        lv_obj_remove_event_cb(sl, strip_cb);       /* (added without the tile's number) */
+        lv_obj_add_event_cb(sl, strip_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
+        s_kt_sl[k] = sl;
+        s_kt_last[k] = synth_get(STRIP_SET[k]);
+        strip_show(k);
+    }
+}
+
 static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 {
     lv_obj_t *p = kit_box(scr, x, y, w, h, C_PANEL);
@@ -546,24 +589,8 @@ static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
     bt = kit_button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 30, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
     bt = kit_button(p, w - 16 - 120 - 8 - 52, 30, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
     kit_button(p, w - 16 - 120, 30, 120, 50, "Browse", browser_open, NULL);
-    /* the operators, 6 on the left as in the DX7's diagrams: what each does, its frequency, its level */
-    const int ow = (w - 32 - 5 * 8) / FM_OPS, oy = 98;
-    for (int k = 0; k < FM_OPS; k++) {
-        int op = FM_OPS - k;
-        lv_obj_t *o = kit_box(p, 16 + k * (ow + 8), oy, ow, h - oy - 12, C_BG);
-        lv_obj_set_style_radius(o, 6, 0);
-        lv_obj_set_style_border_width(o, 2, 0);
-        s_op_box[op - 1] = o;
-        s_op_role[op - 1] = kit_text(o, 10, 5, &lv_font_montserrat_12, C_DIM, "");
-        lv_obj_set_width(s_op_role[op - 1], ow - 20);
-        lv_label_set_long_mode(s_op_role[op - 1], LV_LABEL_LONG_CLIP);
-        s_op_freq[op - 1] = kit_text(o, 10, 22, &lv_font_montserrat_16, C_TEXT, "");
-        lv_obj_set_width(s_op_freq[op - 1], ow - 60);
-        lv_label_set_long_mode(s_op_freq[op - 1], LV_LABEL_LONG_CLIP);
-        s_op_lvl[op - 1] = kit_text(o, 0, 14, &lv_font_montserrat_22, C_TEXT, "");
-        lv_obj_set_width(s_op_lvl[op - 1], ow - 12);
-        lv_obj_set_style_text_align(s_op_lvl[op - 1], LV_TEXT_ALIGN_RIGHT, 0);
-    }
+    /* the knob strip: the KeyLab's nine knobs, in their order (built by knob_strip(), below) */
+    knob_strip(p, 16, 98, w - 32, h - 98 - 12);
 }
 
 /* ------------------------------------------------------------ the editor (step 6): editor.c */
@@ -654,6 +681,7 @@ static void fx_follow(void)
     if (c == s_fx_seen) return;
     s_fx_seen = c;
     for (int i = 0; i < SET_COUNT; i++) fx_show(i);
+    for (int k = 0; k < 9; k++) strip_show(k);
     if (c == s_fx_saved) return;
     s_fx_saved = c;
     if (s_fx_timer) lv_timer_reset(s_fx_timer);
@@ -800,6 +828,7 @@ static void refresh(lv_timer_t *t)
     static unsigned seen = ~0u;
     if (s_voice_waiting) s_voice_waiting = !synth_set_patch(s_voice);   /* the synth hadn't taken the last one */
     fx_follow();                                    /* the knobs, and keeping the effects */
+    strip_fade();
     mon_t m;
     LOCK();
     if (s_m.changes == seen) { UNLOCK(); return; }
