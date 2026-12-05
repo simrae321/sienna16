@@ -16,6 +16,7 @@
 #include "usb_core.h"
 #include "usb_midi.h"
 #include "synth.h"
+#include "fx.h"
 #include "fm.h"
 #include "patches.h"
 #include "audio_out.h"
@@ -60,6 +61,8 @@ void app_main(void)
     ram_note("after USB and the screen");
 
     synth_init(AUDIO_RATE);
+    ESP_LOGI(TAG, "effects: %s", fx_memory());
+    ram_note("after the synth");
     static uint8_t first[FM_VOICE_SIZE];          /* the first built-in sound (the screen shows the same) */
     patches_get(0, first);
     synth_set_patch(first);
