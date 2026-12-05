@@ -154,3 +154,14 @@ enum { AN_POLY, AN_MONO, AN_LEGATO };
 /* ------------------------------------------------------------ the built-in sounds (Amber 16's) */
 int an_factory_count(void);
 void an_factory_get(int i, uint8_t *patch, size_t size);   /* as an analogue patch */
+
+/* ------------------------------------------------------------ Amber 16's backup files
+ * Amber 16 backs its patches up to a text file on its card (synth/patches.txt): a "# Amber 16 patches"
+ * line first, then a "[slot N]" section for each patch, "name = ..." and "cutoff = 66" and so on,
+ * 0-127. A setting left out is the slot's factory sound's (or the starting sound's), as when Amber
+ * restores it; sections that aren't patches (performances, patterns) are passed over. */
+#include <stdio.h>
+bool an_backup_is(FILE *f);                 /* its first line says it's one (reads from the start) */
+/* Read the patches in the order they're in the file: skip the first `skip`, then up to `max` into
+ * out (each FM_VOICE_SIZE bytes, an analogue patch). Returns how many patches the file holds in all. */
+int an_backup_read(FILE *f, int skip, int max, uint8_t (*out)[161], int *got);

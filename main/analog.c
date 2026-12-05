@@ -9,6 +9,8 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <ctype.h>
 
 #define PI_F 3.14159265f
 #define TWO_PI_F 6.28318531f
@@ -753,4 +755,99 @@ void an_factory_get(int i, uint8_t *patch, size_t size)
         name = "Init";
     }
     an_patch_make(patch, size, v, name);
+}
+
+/* ------------------------------------------------------------ Amber 16's backup files */
+static const char *const s_key[AN_COUNT] = {           /* Amber's names for the settings (its patch.c) */
+    [AN_CUTOFF] = "cutoff", [AN_RESO] = "resonance", [AN_FENV] = "filter_env", [AN_KEYTRACK] = "key_track",
+    [AN_MIX] = "osc_mix", [AN_DETUNE] = "detune", [AN_LFO_RATE] = "lfo_rate", [AN_LFO_FILTER] = "lfo_filter",
+    [AN_GLIDE] = "glide", [AN_AMP_A] = "amp_attack", [AN_AMP_D] = "amp_decay", [AN_AMP_S] = "amp_sustain",
+    [AN_AMP_R] = "amp_release", [AN_FLT_A] = "filter_attack", [AN_FLT_D] = "filter_decay",
+    [AN_FLT_S] = "filter_sustain", [AN_FLT_R] = "filter_release", [AN_VOLUME] = "volume",
+    [AN_LFO_SHAPE] = "lfo_shape", [AN_BEND_RANGE] = "bend_range", [AN_VEL_AMP] = "vel_loudness",
+    [AN_VEL_FILTER] = "vel_filter", [AN_OSC2_OCT] = "osc2_octave", [AN_VIB_DEPTH] = "wheel_vibrato",
+    [AN_CHORUS] = "chorus", [AN_CHORUS_RATE] = "chorus_rate", [AN_DLY_TIME] = "delay_time",
+    [AN_DLY_FB] = "delay_repeats", [AN_DLY_LEVEL] = "delay_level", [AN_REV_TIME] = "reverb_time",
+    [AN_REV_TONE] = "reverb_tone", [AN_REV_LEVEL] = "reverb_level", [AN_OSC1_WAVE] = "osc1_wave",
+    [AN_OSC2_WAVE] = "osc2_wave", [AN_PW] = "pulse_width", [AN_PWM] = "lfo_width", [AN_SUB] = "sub_osc",
+    [AN_NOISE] = "noise", [AN_FILTER_TYPE] = "filter_type", [AN_WHEEL_FILTER] = "wheel_filter",
+    [AN_WHEEL_WAH] = "wheel_wah", [AN_AT_VIB] = "touch_vibrato", [AN_AT_FILTER] = "touch_filter",
+    [AN_AT_WAH] = "touch_wah", [AN_ARP] = "arp", [AN_ARP_TEMPO] = "arp_tempo", [AN_ARP_DIV] = "arp_note_value",
+    [AN_ARP_OCT] = "arp_octaves", [AN_ARP_GATE] = "arp_note_length", [AN_ARP_LATCH] = "arp_latch",
+    [AN_ARP_SYNC] = "arp_sync", [AN_VOICE_MODE] = "voices", [AN_UNISON] = "unison",
+    [AN_UNI_DETUNE] = "unison_detune", [AN_LEVEL] = "patch_level", [AN_LFO2_RATE] = "lfo2_rate",
+    [AN_LFO2_SHAPE] = "lfo2_shape", [AN_LFO2_SYNC] = "lfo2_start", [AN_LFO2_FADE] = "lfo2_fade_in",
+#define MOD_KEYS(n) [AN_MOD##n##_SRC] = "mod" #n "_from", [AN_MOD##n##_DST] = "mod" #n "_to", [AN_MOD##n##_AMT] = "mod" #n "_amount",
+    MOD_KEYS(1) MOD_KEYS(2) MOD_KEYS(3) MOD_KEYS(4) MOD_KEYS(5) MOD_KEYS(6)
+#undef MOD_KEYS
+    [AN_SYNC] = "osc2_sync", [AN_RING] = "ring_mod", [AN_DRIVE] = "drive", [AN_DRIVE_TYPE] = "drive_type",
+};
+
+#define BACKUP_HEADER "# Amber 16 patches"
+
+static char *trim(char *t)
+{
+    while (*t && isspace((unsigned char)*t)) t++;
+    char *e = t + strlen(t);
+    while (e > t && isspace((unsigned char)e[-1])) *--e = 0;
+    return t;
+}
+
+bool an_backup_is(FILE *f)
+{
+    char line[64];
+    rewind(f);
+    return fgets(line, sizeof line, f) && !strncmp(line, BACKUP_HEADER, strlen(BACKUP_HEADER));
+}
+
+/* one patch being read: its settings, name, and whether the level was given (an older backup has
+ * only "volume", which was the level then) */
+typedef struct { uint8_t v[AN_COUNT]; char name[AN_NAME_LEN + 1]; bool level_given; } reading_t;
+
+static void finish(const reading_t *r, int index, int skip, int max, uint8_t (*out)[161], int *got)
+{
+    if (index < skip || *got >= max) return;
+    an_patch_make(out[*got], 161, r->v, r->name);
+    (*got)++;
+}
+
+int an_backup_read(FILE *f, int skip, int max, uint8_t (*out)[161], int *got)
+{
+    *got = 0;
+    if (!an_backup_is(f)) return 0;
+    static reading_t r;                                  /* (static: the audio task's stack is never this one's, but keep it small) */
+    int n = 0;                                           /* patches met so far */
+    bool in = false;
+    char line[160];
+    while (fgets(line, sizeof line, f)) {
+        char *l = trim(line);
+        if (!*l || *l == '#') continue;
+        if (*l == '[') {
+            if (in) finish(&r, n - 1, skip, max, out, got);
+            int slot;
+            in = sscanf(l, "[slot %d]", &slot) == 1 && slot >= 1 && slot <= 128;
+            if (!in) continue;
+            const char *name = NULL;                     /* anything left out: the slot's factory sound's */
+            if (!slot_into(slot - 1, r.v, &name))
+                for (int p = 0; p < AN_COUNT; p++) r.v[p] = s_def[p].initial;
+            snprintf(r.name, sizeof r.name, "%s", name ? name : "Untitled");
+            r.level_given = false;
+            n++;
+            continue;
+        }
+        char *eq = strchr(l, '=');
+        if (!in || !eq) continue;
+        *eq = 0;
+        char *k = trim(l), *val = trim(eq + 1);
+        if (!strcmp(k, "name")) { snprintf(r.name, sizeof r.name, "%s", *val ? val : "Untitled"); continue; }
+        int p;
+        for (p = 0; p < AN_COUNT && strcmp(k, s_key[p]); p++) {}
+        if (p == AN_COUNT) continue;                     /* a setting from a later Amber: passed over */
+        const long x = strtol(val, NULL, 10);
+        r.v[p] = (uint8_t)(x < 0 ? 0 : x > 127 ? 127 : x);
+        if (p == AN_LEVEL) r.level_given = true;
+        if (p == AN_VOLUME && !r.level_given) r.v[AN_LEVEL] = r.v[AN_VOLUME];
+    }
+    if (in) finish(&r, n - 1, skip, max, out, got);
+    return n;
 }
