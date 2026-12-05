@@ -89,6 +89,8 @@ cc -O2 -I../main steps_test.c ../main/steps.c ../main/looper.c -lm -o steps_test
 ./steps_test
 cc -O2 -I../main parts_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c -lm -o parts_test
 ./parts_test
+cc -O2 -I../main reverb_test.c ../main/fx.c ../main/synth.c ../main/fm.c ../main/patches.c ../main/looper.c ../main/steps.c -lm -o reverb_test
+./reverb_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c -lm -o syx_test
 ./syx_test
 ```

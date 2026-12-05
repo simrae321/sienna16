@@ -81,6 +81,8 @@ static const set_def_t s_def[SET_COUNT] = {
     [SET_LVL_KEYS]    = { "Keys level",     0, 100 },  /* 0 dB */
     [SET_LVL_LOOP]    = { "Loop level",     0, 100 },
     [SET_LVL_STEPS]   = { "Steps level",    0, 100 },
+    [SET_REV_TYPE]    = { "Reverb type",    0, FX_PLATE },
+    [SET_DLY_SYNC]    = { "Delay sync",     0, 0 },     /* off */
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
@@ -134,6 +136,22 @@ static float vibrato_cents(void) { float x = x01(SET_VIBRATO); return 60.0f * x 
 static float vib_speed(void) { return exp2f((float)(s_set[SET_VIB_SPEED] - 64) / 32.0f); }    /* x0.25 .. x4 */
 static float detune_cents(void) { return 12.0f * x01(SET_DETUNE); }                           /* 0 .. 12 cents */
 static float velocity_mul(void) { return (float)s_set[SET_VELOCITY] / 64.0f; }                /* x0 .. x2 */
+/* The delay synced to the loop's tempo: the Time setting chooses a note, from a sixteenth to a half */
+static const struct { float beats; const char *name; } SYNC_NOTE[] = {
+    { 0.25f, "1/16" }, { 1.0f / 3.0f, "1/8 triplet" }, { 0.375f, "1/16 dotted" }, { 0.5f, "1/8" },
+    { 2.0f / 3.0f, "1/4 triplet" }, { 0.75f, "1/8 dotted" }, { 1.0f, "1/4" }, { 4.0f / 3.0f, "1/2 triplet" },
+    { 1.5f, "1/4 dotted" }, { 2.0f, "1/2" },
+};
+#define SYNC_NOTES ((int)(sizeof(SYNC_NOTE) / sizeof(SYNC_NOTE[0])))
+static int sync_note(void) { int k = s_set[SET_DLY_TIME] * SYNC_NOTES / 128; return k < SYNC_NOTES ? k : SYNC_NOTES - 1; }
+static float delay_time(void)
+{
+    if (!s_set[SET_DLY_SYNC]) return expo(SET_DLY_TIME, 0.02f, FX_DELAY_MAX_S);
+    float t = SYNC_NOTE[sync_note()].beats * 60.0f / looper_tempo();
+    return t > FX_DELAY_MAX_S ? FX_DELAY_MAX_S : t;
+}
+static float s_delay_tempo;                             /* the tempo the delay was last set for (synced) */
+static fx_params_t s_fxp;                               /* the effects' settings, as last given */
 static float part_gain(int id) { float x = s_set[id] / 100.0f; return x * x; }                  /* 100: x1; 127: +4 dB; 50: -12 dB */
 static float s_pg[SYNTH_PARTS], s_pg_now[SYNTH_PARTS];  /* the parts' gains: wanted, and at the end of the last block */
 
@@ -180,7 +198,16 @@ void synth_set_text(int id, char *b, int cap)
         else snprintf(b, (size_t)cap, "%.0f %%", (double)(100.0f * velocity_mul()));
         break;
     case SET_CHORUS_RATE: snprintf(b, (size_t)cap, "%.2f Hz", (double)expo(id, 0.1f, 5.0f)); break;
-    case SET_DLY_TIME: snprintf(b, (size_t)cap, "%.0f ms", (double)(expo(id, 0.02f, FX_DELAY_MAX_S) * 1000.0f)); break;
+    case SET_DLY_TIME:
+        if (s_set[SET_DLY_SYNC]) snprintf(b, (size_t)cap, "%s  %.0f ms", SYNC_NOTE[sync_note()].name, (double)(delay_time() * 1000.0f));
+        else snprintf(b, (size_t)cap, "%.0f ms", (double)(delay_time() * 1000.0f));
+        break;
+    case SET_REV_TYPE: {
+        static const char *const t[FX_REV_TYPES] = { "Room", "Plate", "Hall", "Shimmer" };
+        snprintf(b, (size_t)cap, "%s", t[s_set[id] < FX_REV_TYPES ? s_set[id] : FX_PLATE]);
+        break;
+    }
+    case SET_DLY_SYNC: snprintf(b, (size_t)cap, "%s", s_set[id] ? "on" : "off"); break;
     case SET_DLY_FB: snprintf(b, (size_t)cap, "%.0f %%", (double)(90.0f * x01(id))); break;
     case SET_REV_TIME: snprintf(b, (size_t)cap, "%.1f s", (double)expo(id, 0.3f, 10.0f)); break;
     case SET_REV_TONE: snprintf(b, (size_t)cap, "%.1f kHz", (double)(expo(id, 1200.0f, 12000.0f) / 1000.0f)); break;
@@ -245,9 +272,12 @@ static void apply_settings(void)
     for (int pt = 0; pt < SYNTH_PARTS; pt++) s_pg[pt] = part_gain(SET_LVL_KEYS + pt);
     s_dsend = send_taper(SET_DLY_LEVEL);
     s_rsend = send_taper(SET_REV_LEVEL);
-    fx_params_t p = { x01(SET_CHORUS), expo(SET_CHORUS_RATE, 0.1f, 5.0f), expo(SET_DLY_TIME, 0.02f, FX_DELAY_MAX_S),
+    fx_params_t p = { x01(SET_CHORUS), expo(SET_CHORUS_RATE, 0.1f, 5.0f), delay_time(),
                       0.9f * x01(SET_DLY_FB), s_dsend, expo(SET_REV_TIME, 0.3f, 10.0f),
-                      expo(SET_REV_TONE, 1200.0f, 12000.0f), s_rsend };
+                      expo(SET_REV_TONE, 1200.0f, 12000.0f), s_rsend,
+                      s_set[SET_REV_TYPE] < FX_REV_TYPES ? s_set[SET_REV_TYPE] : FX_PLATE };
+    s_fxp = p;
+    s_delay_tempo = looper_tempo();
     fx_set(0, &p);
 }
 
@@ -552,6 +582,11 @@ void synth_render(float *L, float *R, int n)
         if (__atomic_load_n(&s_part[pt].req_ready, __ATOMIC_ACQUIRE)) take_patch(pt);
     take_edits();
     apply_settings();                                   /* before the notes: they start with the settings as they are now */
+    if (s_set[SET_DLY_SYNC] && looper_tempo() != s_delay_tempo) {    /* synced: the tempo moved, so the delay follows */
+        s_delay_tempo = looper_tempo();
+        s_fxp.delay_s = delay_time();
+        fx_set(0, &s_fxp);
+    }
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
         const midi_msg_t *m = &s_q[s_qr & (QLEN - 1)];
         if (m->cable == 0 && !steps_input(m)) {         /* not the KeyLab's DAW port, nor a key transposing the steps */
