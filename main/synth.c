@@ -642,8 +642,12 @@ static void helper_create(void)
     static StaticSemaphore_t go, done;
     s_go = xSemaphoreCreateBinaryStatic(&go);
     s_done = xSemaphoreCreateBinaryStatic(&done);
-    /* core 0, above the screen and USB: it must finish its half within the audio block */
-    if (xTaskCreatePinnedToCore(helper_task, "voices", 3072, NULL, 21, NULL, 0) != pdPASS) s_go = NULL;
+    /* core 0, above the screen and USB: it must finish its half within the audio block. Its stack is
+     * static (not from the heap after the effects have taken their share), so the internal RAM left at
+     * the end stays in one piece. */
+    static StackType_t stack[3072 / sizeof(StackType_t)];
+    static StaticTask_t tcb;
+    if (!xTaskCreateStaticPinnedToCore(helper_task, "voices", sizeof(stack), NULL, 21, stack, &tcb, 0)) s_go = NULL;
 }
 static bool helper_start(void) { if (!s_go) return false; xSemaphoreGive(s_go); return true; }
 static void helper_wait(void) { xSemaphoreTake(s_done, portMAX_DELAY); }
