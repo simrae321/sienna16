@@ -62,6 +62,12 @@ and effects (chorus, delay, reverb, colour and motion; not the click guard, the 
 arpeggiator) with the sound the part shows, in `sienna/Sound effects.txt` on the card; choosing that
 sound again brings them back. Forget lets them go. Sounds with nothing kept leave the effects as they are.
 
+**Performances:** the Performances button on the sound panel opens 32 slots, kept in
+`sienna/Performances.txt` on the card. Save here keeps the whole set-up: the three parts' sounds (by
+bank, place and name), every setting (sound controls, effects, levels, arpeggiator), the parts'
+filters, the chord memory and the tempo. Recall brings it all back in one go (a sound that has moved
+in its bank is found by name). Rename and Clear as you'd expect; saving over a slot asks first.
+
 **The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
 one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
 1/4 to 1/32 and a note length of its own, with latch. It runs at the loop's tempo, on the transport's

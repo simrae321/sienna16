@@ -32,6 +32,7 @@
 #include "pluck_ui.h"
 #include "chordmem.h"
 #include "soundfx.h"
+#include "perf_ui.h"
 #include "arp_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
@@ -711,6 +712,57 @@ static void part_select(int p)
 }
 static void part_tap(lv_event_t *e) { part_select((int)(intptr_t)lv_event_get_user_data(e)); }
 
+/* ------------------------------------------------------------ performances' side (perf_ui.h) */
+static lv_obj_t *s_perf_btn;
+static void chord_save(void);
+static void chord_show(void);
+void ui_part_now(int part, perf_part_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (part < 0 || part >= SYNTH_PARTS || s_up[part].bank < 0) return;
+    snprintf(out->bank, sizeof(out->bank), "%s", bank_path(s_up[part].bank));
+    out->slot = s_up[part].patch;
+    fm_patch_name(s_up[part].voice, out->name, sizeof(out->name));
+}
+bool ui_part_recall(int part, const perf_part_t *pp)
+{
+    if (part < 0 || part >= SYNTH_PARTS) return false;
+    const int keep_sel = s_sel;
+    const bool keep_fx = s_recall_fx;
+    s_sel = part;
+    s_recall_fx = false;                            /* (the performance brings its own effects) */
+    const int was_bank = s_bank, was_patch = s_patch;
+    bool ok = false;
+    const int i = bank_find(pp->bank);
+    s_view = -1;
+    if (i >= 0 && set_bank(i, pp->slot)) {
+        char nm[AN_NAME_LEN + 4];
+        fm_patch_name(s_voice, nm, sizeof(nm));
+        ok = !strcmp(nm, pp->name);
+        for (int k = 0; !ok && k < s_cur->voices; k++) {  /* moved in its bank: found by name */
+            fm_patch_name(s_cur->voice[k], nm, sizeof(nm));
+            if (!strcmp(nm, pp->name)) { choose_voice(k); ok = true; }
+        }
+        if (!ok && was_bank >= 0) set_bank(was_bank, was_patch);   /* not there: as it was */
+    }
+    s_recall_fx = keep_fx;
+    s_sel = keep_sel;
+    synth_select_part(s_sel);
+    return ok;
+}
+void ui_recalled(void)
+{
+    s_view = -1;
+    show_patch();
+    chord_save();
+    chord_show();
+    save_later();
+    char b[40];
+    if (perf_ui_current()[0]) snprintf(b, sizeof(b), "Performance: %s", perf_ui_current());
+    else snprintf(b, sizeof(b), "Performances");
+    if (s_perf_btn) lv_label_set_text(lv_obj_get_child(s_perf_btn, 0), b);
+}
+
 static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 {
     lv_obj_t *p = kit_box(scr, x, y, w, h, C_PANEL);
@@ -745,6 +797,13 @@ static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
     bt = kit_button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 30, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
     bt = kit_button(p, w - 16 - 120 - 8 - 52, 30, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
     kit_button(p, w - 16 - 120, 30, 120, 50, "Browse", browser_open, NULL);
+    s_perf_btn = kit_button(p, w - 16 - 232, 4, 232, 24, "Performances", perf_ui_open, NULL);   /* (perf_ui.h) */
+    lv_obj_set_style_radius(s_perf_btn, 12, 0);
+    lv_obj_t *pl = lv_obj_get_child(s_perf_btn, 0);
+    lv_obj_set_style_text_font(pl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(pl, 220);
+    lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(pl, LV_TEXT_ALIGN_CENTER, 0);
     /* the knob strip: the KeyLab's nine knobs, in their order (built by knob_strip(), below) */
     knob_strip(p, 16, 98, w - 32, h - 98 - 12);
 }
