@@ -165,31 +165,43 @@ static void cycle_cb(lv_event_t *e)                 /* a button that steps round
 
 static int knob_of(const prm_t *p);
 
-/* a tile: label, value, and a slider (or, for a few choices, a button that steps through them) */
-static void tile(lv_obj_t *parent, const prm_t *p, int x, int y, int w)
+/* a tile: label, value, and a slider (or, for a few choices, a button that steps through them).
+ * A tall tile (the rows of five) has its value on a line of its own under the label, so long
+ * values ("4 Half peaked") don't run into the label. */
+#define TILE_H 62
+#define TILE_H_TALL 80
+static void tile_ex(lv_obj_t *parent, const prm_t *p, int x, int y, int w, bool tall)
 {
     if (s_ntiles >= TILES_MAX) return;
     int i = s_ntiles++;
     s_tile[i].p = p;
-    lv_obj_t *t = kit_box(parent, x, y, w, 62, C_PANEL);
+    lv_obj_t *t = kit_box(parent, x, y, w, tall ? TILE_H_TALL : TILE_H, C_PANEL);
     lv_obj_set_style_radius(t, 8, 0);
     char lb[40];
     int kn = knob_of(p);
     if (kn) snprintf(lb, sizeof(lb), "%s  K%d", p->label, kn);   /* the KeyLab knob that moves it */
     else snprintf(lb, sizeof(lb), "%s", p->label);
     kit_text(t, 10, 6, &lv_font_montserrat_12, C_DIM, lb);
-    s_tile[i].val = kit_text(t, 0, 4, &lv_font_montserrat_16, C_ACCENT, "");
-    lv_obj_set_width(s_tile[i].val, w - 10);
-    lv_obj_set_style_text_align(s_tile[i].val, LV_TEXT_ALIGN_RIGHT, 0);
-    if (p->max <= 5 && p->kind != K_NUM) {
-        s_tile[i].ctl = kit_button(t, 10, 28, w - 20, 28, "Change", cycle_cb, (void *)(intptr_t)i);
+    if (tall) {
+        s_tile[i].val = kit_text(t, 10, 24, &lv_font_montserrat_16, C_ACCENT, "");
+        lv_obj_set_width(s_tile[i].val, w - 16);
+        lv_label_set_long_mode(s_tile[i].val, LV_LABEL_LONG_MODE_CLIP);
     } else {
-        s_tile[i].ctl = kit_slider(t, 14, 38, w - 28, 0, p->max, s_v[prm_off(p)], slider_cb);
+        s_tile[i].val = kit_text(t, 0, 4, &lv_font_montserrat_16, C_ACCENT, "");
+        lv_obj_set_width(s_tile[i].val, w - 10);
+        lv_obj_set_style_text_align(s_tile[i].val, LV_TEXT_ALIGN_RIGHT, 0);
+    }
+    const int dy = tall ? TILE_H_TALL - TILE_H : 0;
+    if (p->max <= 5 && p->kind != K_NUM) {
+        s_tile[i].ctl = kit_button(t, 10, 28 + dy, w - 20, 28, "Change", cycle_cb, (void *)(intptr_t)i);
+    } else {
+        s_tile[i].ctl = kit_slider(t, 14, 38 + dy, w - 28, 0, p->max, s_v[prm_off(p)], slider_cb);
         lv_obj_remove_event_cb(s_tile[i].ctl, slider_cb);  /* (added without the tile's number) */
         lv_obj_add_event_cb(s_tile[i].ctl, slider_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)i);
     }
     tile_show(i);
 }
+static void tile(lv_obj_t *parent, const prm_t *p, int x, int y, int w) { tile_ex(parent, p, x, y, w, false); }
 
 /* ------------------------------------------------------------ the envelope, to drag
  * Four points: each one's height is its level, and its distance from the one before is its rate
@@ -547,21 +559,24 @@ static void build_tab(void)
             if (op == s_op) lv_obj_set_style_bg_color(b, lv_color_hex(C_ACCENT), 0);
         }
         show_head();
-        tile(s_content, &P_WAVE, 0, 44, tw5);
-        tile(s_content, &P_MODE, tw5 + 8, 44, tw5);
-        tile(s_content, &P_COARSE, 2 * (tw5 + 8), 44, tw5);
-        tile(s_content, &P_FINE, 3 * (tw5 + 8), 44, tw5);
-        tile(s_content, &P_DET, 4 * (tw5 + 8), 44, tw5);
-        tile(s_content, &P_OL, 0, 114, tw4);
-        tile(s_content, &P_KVS, tw4 + 8, 114, tw4);
-        tile(s_content, &P_AMS, 2 * (tw4 + 8), 114, tw4);
-        tile(s_content, &P_RS, 3 * (tw4 + 8), 114, tw4);
-        eg_build(s_content, 0, 186, W, 172, false);
-        tile(s_content, &P_BP, 0, 384, tw5);
-        tile(s_content, &P_LD, tw5 + 8, 384, tw5);
-        tile(s_content, &P_LC, 2 * (tw5 + 8), 384, tw5);
-        tile(s_content, &P_RD, 3 * (tw5 + 8), 384, tw5);
-        tile(s_content, &P_RC, 4 * (tw5 + 8), 384, tw5);
+        const int ww = 170, tn = (W - ww - 4 * 8) / 4;  /* the wave's names are long: its tile is wider */
+        tile_ex(s_content, &P_WAVE, 0, 44, ww, true);
+        tile_ex(s_content, &P_MODE, ww + 8, 44, tn, true);
+        tile_ex(s_content, &P_COARSE, ww + 8 + (tn + 8), 44, tn, true);
+        tile_ex(s_content, &P_FINE, ww + 8 + 2 * (tn + 8), 44, tn, true);
+        tile_ex(s_content, &P_DET, W - tn, 44, tn, true);
+        /* (rows: the narrow tiles are taller; the envelope gives up the height) */
+        const int r2 = 44 + TILE_H_TALL + 8, eg = r2 + TILE_H + 8, r4 = 446 - TILE_H_TALL;
+        tile(s_content, &P_OL, 0, r2, tw4);
+        tile(s_content, &P_KVS, tw4 + 8, r2, tw4);
+        tile(s_content, &P_AMS, 2 * (tw4 + 8), r2, tw4);
+        tile(s_content, &P_RS, 3 * (tw4 + 8), r2, tw4);
+        eg_build(s_content, 0, eg, W, r4 - eg - 26, false);
+        tile_ex(s_content, &P_BP, 0, r4, tw5, true);
+        tile_ex(s_content, &P_LD, tw5 + 8, r4, tw5, true);
+        tile_ex(s_content, &P_LC, 2 * (tw5 + 8), r4, tw5, true);
+        tile_ex(s_content, &P_RD, 3 * (tw5 + 8), r4, tw5, true);
+        tile_ex(s_content, &P_RC, 4 * (tw5 + 8), r4, tw5, true);
         break;
     }
     case T_PITCH:
