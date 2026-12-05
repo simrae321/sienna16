@@ -40,6 +40,11 @@ unison, glide, level), with the KeyLab's knobs and faders as on Amber 16. Save p
 `sienna/User analogue.txt`, a backup file of Amber's kind. The sound controls work on
 them too, and the parts share the 16 voices whichever kind they play.
 
+**The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
+one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
+1/4 to 1/32 and a note length of its own, with latch. It runs at the loop's tempo, on the transport's
+beats while it runs, plays the part the keyboard plays, and the loop records what it plays.
+
 **The step sequencer:** the Steps button opens 8 patterns of up to 16 steps (from Amber 16's): each
 step a note or a rest, accented or tied, with each pattern's own length, note length and swing. Notes
 go in from the keyboard (Rec) or with the edit buttons, and a key can transpose the pattern as it
@@ -89,32 +94,34 @@ algorithms, feedback) and writes `patches.wav`, a demo of the built-in sounds.
 
 ```
 cd test
-cc -O2 -I../main fm_test.c ../main/fm.c ../main/analog.c ../main/patches.c ../main/synth.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fm_test
+cc -O2 -I../main fm_test.c ../main/fm.c ../main/analog.c ../main/patches.c ../main/synth.c ../main/arp.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fm_test
 ./fm_test
-cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o synth_test
+cc -O2 -I../main synth_test.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o synth_test
 ./synth_test
-cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fx_test
+cc -O2 -I../main fx_test.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fx_test
 ./fx_test
 cc -O2 -I../main looper_test.c ../main/looper.c -lm -o looper_test
 ./looper_test
 cc -O2 -I../main steps_test.c ../main/steps.c ../main/looper.c -lm -o steps_test
 ./steps_test
-cc -O2 -I../main parts_test.c ../main/synth.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o parts_test
+cc -O2 -I../main parts_test.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o parts_test
 ./parts_test
-cc -O2 -I../main reverb_test.c ../main/fx.c ../main/synth.c ../main/fm.c ../main/analog.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o reverb_test
+cc -O2 -I../main reverb_test.c ../main/fx.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o reverb_test
 ./reverb_test
-cc -O2 -I../main waves_test.c ../main/fm.c ../main/analog.c ../main/syx.c ../main/synth.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o waves_test
+cc -O2 -I../main waves_test.c ../main/fm.c ../main/analog.c ../main/syx.c ../main/synth.c ../main/arp.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o waves_test
 ./waves_test
-cc -O2 -I../main filter_test.c ../main/filter.c ../main/synth.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/mixfx.c -lm -o filter_test
+cc -O2 -I../main filter_test.c ../main/filter.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/mixfx.c -lm -o filter_test
 ./filter_test
 cc -O2 -I../main mixfx_test.c ../main/mixfx.c -lm -o mixfx_test
 ./mixfx_test
-cc -O2 -I../main analog_test.c ../main/synth.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o analog_test
+cc -O2 -I../main analog_test.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o analog_test
 ./analog_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c ../main/analog.c -lm -o syx_test
 ./syx_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_amber"' amber_test.c ../main/bank.c ../main/syx.c ../main/patches.c ../main/fm.c ../main/analog.c -lm -o amber_test
 ./amber_test
+cc -O2 -I../main arp_test.c ../main/arp.c ../main/synth.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o arp_test
+./arp_test
 ```
 
 ## Licence

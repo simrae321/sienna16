@@ -28,6 +28,7 @@
 #include "mixfx.h"
 #include "analog.h"
 #include "analog_ui.h"
+#include "arp_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -1190,6 +1191,7 @@ static void refresh(lv_timer_t *t)
     strip_fade();
     loop_ui_tick();                                 /* the loop: its button, its page, its settings */
     filter_ui_tick();                               /* the filter: its button, its page, its settings */
+    arp_ui_tick();                                  /* the arpeggiator: its button, its page */
     steps_ui_tick();                                /* the steps: the same */
     mon_t m;
     LOCK();
@@ -1337,11 +1339,13 @@ void ui_start(void)
     lv_obj_t *v = kit_text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    filter_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120 - 10 - 120 - 10 - 120, 10, 120, 44);
-    steps_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120 - 10 - 120, 10, 120, 44);
-    loop_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120, 10, 120, 44);
-    kit_button(scr, 1024 - 16 - 110 - 140, 10, 140, 44, "Effects", fx_open, NULL);
-    kit_button(scr, 1024 - 16 - 110 - 140 - 10 - 120, 10, 120, 44, "Edit", edit_open, NULL);
+    /* the top bar: Filter, Arp, Steps, Loop, Edit, Effects */
+    filter_ui_button(scr, 204, 10, 104, 44);
+    arp_ui_button(scr, 204 + 112, 10, 104, 44);
+    steps_ui_button(scr, 204 + 2 * 112, 10, 104, 44);
+    loop_ui_button(scr, 204 + 3 * 112, 10, 104, 44);
+    kit_button(scr, 204 + 4 * 112, 10, 104, 44, "Edit", edit_open, NULL);
+    kit_button(scr, 204 + 5 * 112, 10, 124, 44, "Effects", fx_open, NULL);
 
     /* what's connected */
     panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);

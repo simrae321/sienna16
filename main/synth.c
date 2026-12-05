@@ -14,6 +14,7 @@
 #include "filter.h"
 #include "mixfx.h"
 #include "analog.h"
+#include "arp.h"
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -137,6 +138,11 @@ static const set_def_t s_def[SET_COUNT] = {
     [SET_MOT_RATE]    = { "Rate",           0, 50 },
     [SET_MOT_DEPTH]   = { "Depth",          0, 80 },
     [SET_ROT_FAST]    = { "Rotary speed",   0, 0 },     /* slow */
+    [SET_ARP_MODE]    = { "Arpeggio",       0, ARP_OFF },
+    [SET_ARP_DIV]     = { "Note value",     0, ARP_DIV_16 },
+    [SET_ARP_OCT]     = { "Octaves",        0, 1 },
+    [SET_ARP_GATE]    = { "Note length",    0, 50 },
+    [SET_ARP_LATCH]   = { "Latch",          0, 0 },
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
@@ -273,6 +279,11 @@ void synth_set_text(int id, char *b, int cap)
         break;
     }
     case SET_ROT_FAST: snprintf(b, (size_t)cap, "%s", s_set[id] ? "fast" : "slow"); break;
+    case SET_ARP_MODE: snprintf(b, (size_t)cap, "%s", arp_mode_name(s_set[id] < ARP_MODES ? s_set[id] : ARP_OFF)); break;
+    case SET_ARP_DIV: snprintf(b, (size_t)cap, "%s", arp_div_name(s_set[id] < ARP_DIVS ? s_set[id] : ARP_DIV_16)); break;
+    case SET_ARP_OCT: snprintf(b, (size_t)cap, "%d octave%s", s_set[id] < 1 ? 1 : s_set[id] > 4 ? 4 : s_set[id], s_set[id] > 1 ? "s" : ""); break;
+    case SET_ARP_GATE: snprintf(b, (size_t)cap, "%d %%", s_set[id] < 10 ? 10 : s_set[id] > 100 ? 100 : s_set[id]); break;
+    case SET_ARP_LATCH: snprintf(b, (size_t)cap, "%s", s_set[id] ? "on" : "off"); break;
     case SET_COL_AMOUNT: case SET_COL_TONE: case SET_MOT_RATE: case SET_MOT_DEPTH:
         snprintf(b, (size_t)cap, "%d %%", (s_set[id] * 100 + 63) / 127);
         break;
@@ -369,6 +380,8 @@ static void apply_settings(void)
                                 s_set[SET_MOT_TYPE] < MOT_TYPES ? s_set[SET_MOT_TYPE] : MOT_OFF, x01(SET_MOT_RATE), x01(SET_MOT_DEPTH),
                                 s_set[SET_ROT_FAST] != 0 };
     mixfx_set(&mp);
+    const arp_params_t ap = { s_set[SET_ARP_MODE], s_set[SET_ARP_DIV], s_set[SET_ARP_OCT], s_set[SET_ARP_GATE], s_set[SET_ARP_LATCH] != 0 };
+    arp_set(&ap);
 }
 
 /* the limiter (see limit() below) */
@@ -399,6 +412,7 @@ void synth_init(float fs)
     s_filt_changes++;
     looper_init(fs);
     steps_init();
+    arp_init(fs);
     s_rate = fs;
     memset(s_v, 0, sizeof(s_v));
     for (int i = 0; i < SYNTH_VOICES; i++) an_voice_init(&s_v[i].a, i);
@@ -738,6 +752,14 @@ static void follow_live(void)
     if (s_live_press) { s_part[s_live].ap.press = 0.0f; s_part[want].ap.press = (float)s_live_press / 127.0f; }
     s_live = want;
 }
+static void handle_keys(const midi_msg_t *m);
+/* what the keyboard plays (directly, or the arpeggiator's notes): recorded if the loop records, and played */
+static void keys_out(const midi_msg_t *m)
+{
+    looper_input(m);
+    handle_keys(m);
+}
+
 static void handle_keys(const midi_msg_t *m)
 {
     const int t = MIDI_TYPE(m);
@@ -906,10 +928,8 @@ void synth_render(float *L, float *R, int n)
     }
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
         const midi_msg_t *m = &s_q[s_qr & (QLEN - 1)];
-        if (m->cable == 0 && !steps_input(m)) {         /* not the KeyLab's DAW port, nor a key transposing the steps */
-            looper_input(m);                            /* (recorded, if the loop is recording) */
-            handle_keys(m);
-        }
+        if (m->cable == 0 && !steps_input(m))           /* not the KeyLab's DAW port, nor a key transposing the steps */
+            arp_input(m, keys_out);                     /* (through the arpeggiator: when it's on, it plays the keys) */
         __atomic_store_n(&s_qr, s_qr + 1, __ATOMIC_RELEASE);
     }
     looper_block(n, handle_loop);                       /* the loop: what's due in this block, on its part */
@@ -918,6 +938,7 @@ void synth_render(float *L, float *R, int n)
         double from, to;                                /* the step sequencer, on the loop's clock */
         const bool running = looper_transport(&from, &to);
         steps_block(from, to, running, handle_steps);
+        arp_block(n, looper_tempo(), running, from, to, LOOP_PPQ, keys_out);   /* the arpeggiator's steps, on the same clock */
     }
     s_gain_to = master_gain(s_master);
     int active = 0;

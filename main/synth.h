@@ -76,6 +76,10 @@ enum {
     SET_COL_TYPE, SET_COL_AMOUNT, SET_COL_TONE,     /* colour (mixfx.h): its type (COL_*, not 0..127), amount, tone */
     SET_MOT_TYPE, SET_MOT_RATE, SET_MOT_DEPTH,      /* motion: its type (MOT_*), rate, depth */
     SET_ROT_FAST,                                   /* the rotary fast (not 0) or slow */
+    SET_ARP_MODE, SET_ARP_DIV,                      /* the arpeggiator (arp.h): ARP_*, ARP_DIV_* (not 0..127) */
+    SET_ARP_OCT,                                    /* octaves, 1..4 */
+    SET_ARP_GATE,                                   /* note length, 10..100 (%) */
+    SET_ARP_LATCH,                                  /* on (not 0) or off */
     SET_COUNT
 };
 void synth_set(int id, int v);
