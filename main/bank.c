@@ -31,12 +31,14 @@
 
 /* A bank is either a .syx file holding a bank, or the single-voice .syx files in one folder, 32 at a
  * time: a folder of more than 32 makes "Organ (1)", "Organ (2)" and so on; or Amber 16's backup of
- * its analogue sounds (a text file, analog.h), 32 at a time likewise. */
+ * its analogue sounds (a text file, analog.h), 32 at a time likewise; or a file of strings sounds
+ * (a text file too, pluck.h), likewise. */
 typedef struct {
     char path[PATH_LEN];                        /* a file, "sienna/brass/ROM2A.syx"; or a folder and part, "sienna/Organ" + "/\*0";
                                                    or a backup and part, "synth/patches.txt" + "#0" */
     char name[64];                              /* shown: "brass/ROM2A", or "Organ" */
-    bool folder, amber;
+    bool folder, amber;                         /* amber: a text file of sounds, Amber's backup ... */
+    bool strings;                               /* ... or (with amber set) a file of strings sounds */
     uint8_t part;                               /* a folder's or backup's: voices from part * 32 */
 } entry_t;
 _Static_assert(FM_VOICE_SIZE == 161, "analog.h's backup reader writes 161-byte patches");
@@ -57,7 +59,7 @@ static void add(const char *dir, const char *file)
 {
     if (s_n >= BANK_MAX_FILES) return;
     entry_t *e = &s_files[s_n];
-    e->folder = e->amber = false;
+    e->folder = e->amber = e->strings = false;
     e->part = 0;
     int l = snprintf(e->path, PATH_LEN, "%s%s%s", dir, dir[0] ? "/" : "", file);
     if (l <= 0 || l >= PATH_LEN) return;        /* too long a path: leave it out */
@@ -81,8 +83,8 @@ static bool is_txt(const char *n)
     return n[0] != '.' && l > 4 && !strcasecmp(n + l - 4, ".txt");
 }
 
-/* Amber 16's backup at path (from the top of the card), if that's what it is: banks of 32, named
- * shown ("Amber 16"), or after the file */
+/* Amber 16's backup at path (from the top of the card), or a file of strings sounds, if that's what
+ * it is: banks of 32, named shown ("Amber 16"), or after the file */
 static void add_amber(const char *path, const char *shown)
 {
     char full[PATH_LEN + 16];
@@ -90,7 +92,8 @@ static void add_amber(const char *path, const char *shown)
     FILE *f = fopen(full, "r");
     if (!f) return;
     int got;
-    const int n = an_backup_is(f) ? an_backup_read(f, 0, 0, NULL, &got) : 0;
+    const bool strings = pk_file_is(f);
+    const int n = strings ? pk_file_read(f, 0, 0, NULL, &got) : an_backup_is(f) ? an_backup_read(f, 0, 0, NULL, &got) : 0;
     fclose(f);
     char name[64];
     if (shown) snprintf(name, sizeof(name), "%s", shown);
@@ -106,6 +109,7 @@ static void add_amber(const char *path, const char *shown)
         else snprintf(e->name, sizeof(e->name), "%s", name);
         e->folder = false;
         e->amber = true;
+        e->strings = strings;
         e->part = (uint8_t)p;
         s_n++;
     }
@@ -123,7 +127,7 @@ static void add_folder(const char *dir, int voices)
         if (parts > 1) snprintf(e->name, sizeof(e->name), "%s (%d)", base, p + 1);
         else snprintf(e->name, sizeof(e->name), "%s", base);
         e->folder = true;
-        e->amber = false;
+        e->amber = e->strings = false;
         e->part = (uint8_t)p;
         s_n++;
     }
@@ -283,7 +287,8 @@ static bool read_amber(const entry_t *en, bank_t *b)
     FILE *f = fopen(full, "r");
     if (!f) return false;
     int got = 0;
-    an_backup_read(f, en->part * SYX_BANK_VOICES, SYX_BANK_VOICES, b->voice, &got);
+    if (en->strings) pk_file_read(f, en->part * SYX_BANK_VOICES, SYX_BANK_VOICES, b->voice, &got);
+    else an_backup_read(f, en->part * SYX_BANK_VOICES, SYX_BANK_VOICES, b->voice, &got);
     fclose(f);
     b->voices = got;
     return true;
@@ -402,8 +407,9 @@ bool bank_save_voice(const char *path, int slot, const uint8_t *voice, char *msg
     return true;
 }
 
-/* ------------------------------------------------------------ the user's analogue sounds */
-bool bank_read_analogue(const char *path, bank_t *b)
+/* ------------------------------------------------------------ the user's analogue and strings sounds
+ * Text files of 32 slots: an analogue backup of Amber 16's kind, or a file of strings sounds. */
+static bool read_text(const char *path, bank_t *b, bool strings)
 {
     memset(b, 0, sizeof(*b));
     char msg[48], full[PATH_LEN * 2 + 16];
@@ -411,33 +417,44 @@ bool bank_read_analogue(const char *path, bank_t *b)
     snprintf(full, sizeof(full), "%s/%s", SD_ROOT, path);
     FILE *f = fopen(full, "r");
     if (!f) { snprintf(b->problem, sizeof(b->problem), "Not there yet"); return false; }
-    const bool is = an_backup_is(f);
+    const bool is = strings ? pk_file_is(f) : an_backup_is(f);
     int got = 0;
-    if (is) an_backup_read(f, 0, SYX_BANK_VOICES, b->voice, &got);
+    if (is && strings) pk_file_read(f, 0, SYX_BANK_VOICES, b->voice, &got);
+    else if (is) an_backup_read(f, 0, SYX_BANK_VOICES, b->voice, &got);
     fclose(f);
     b->voices = got;
-    if (!is) { snprintf(b->problem, sizeof(b->problem), "Not an analogue backup"); return false; }
+    if (!is) { snprintf(b->problem, sizeof(b->problem), strings ? "Not a strings file" : "Not an analogue backup"); return false; }
     b->info.kind = SYX_BANK;
     b->info.voices = got;
     b->info.checksum_ok = true;
     return true;
 }
+bool bank_read_analogue(const char *path, bank_t *b) { return read_text(path, b, false); }
+bool bank_read_strings(const char *path, bank_t *b) { return read_text(path, b, true); }
 
-bool bank_save_analogue(const char *path, int slot, const uint8_t *voice, char *msg, int cap)
+static bool save_text(const char *path, int slot, const uint8_t *voice, char *msg, int cap, bool strings)
 {
     if (slot < 0 || slot >= SYX_BANK_VOICES) { snprintf(msg, (size_t)cap, "No such slot"); return false; }
-    if (!an_patch_is(voice)) { snprintf(msg, (size_t)cap, "Not an analogue sound"); return false; }
+    if (strings ? !pk_patch_is(voice) : !an_patch_is(voice)) {
+        snprintf(msg, (size_t)cap, strings ? "Not a strings sound" : "Not an analogue sound");
+        return false;
+    }
     static bank_t b;                            /* (static: 5 KB) */
-    if (!bank_read_analogue(path, &b)) {
-        if (!strcmp(b.problem, "Not an analogue backup")) {
-            snprintf(msg, (size_t)cap, "%s isn't an analogue backup: not changed", path);   /* never overwrite something else */
+    if (!read_text(path, &b, strings)) {
+        if (!strcmp(b.problem, "Not an analogue backup") || !strcmp(b.problem, "Not a strings file")) {
+            snprintf(msg, (size_t)cap, "%s isn't %s: not changed", path, strings ? "a strings file" : "an analogue backup");   /* never overwrite something else */
             return false;
         }
         b.voices = 0;
     }
-    uint8_t raw[AN_COUNT];
-    for (int p = 0; p < AN_COUNT; p++) raw[p] = an_param_initial(p);
-    for (int k = b.voices; k < SYX_BANK_VOICES; k++) an_patch_make(b.voice[k], FM_VOICE_SIZE, raw, "Init");   /* new slots */
+    for (int k = b.voices; k < SYX_BANK_VOICES; k++) {          /* new slots */
+        if (strings) pk_init_sound(b.voice[k], FM_VOICE_SIZE);
+        else {
+            uint8_t raw[AN_COUNT];
+            for (int p = 0; p < AN_COUNT; p++) raw[p] = an_param_initial(p);
+            an_patch_make(b.voice[k], FM_VOICE_SIZE, raw, "Init");
+        }
+    }
     memcpy(b.voice[slot], voice, FM_VOICE_SIZE);
     char full[PATH_LEN * 2 + 16], tmp[PATH_LEN * 2 + 20];
     snprintf(full, sizeof(full), "%s/%s", SD_ROOT, path);
@@ -445,13 +462,16 @@ bool bank_save_analogue(const char *path, int slot, const uint8_t *voice, char *
     if (!mount(msg, cap)) return false;
     FILE *f = fopen(tmp, "w");
     if (!f) { snprintf(msg, (size_t)cap, "Couldn't write to the card"); return false; }
-    bool ok = an_backup_write(f, (const uint8_t (*)[161])b.voice, SYX_BANK_VOICES);
+    bool ok = strings ? pk_file_write(f, (const uint8_t (*)[161])b.voice, SYX_BANK_VOICES)
+                      : an_backup_write(f, (const uint8_t (*)[161])b.voice, SYX_BANK_VOICES);
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); snprintf(msg, (size_t)cap, "Couldn't write to the card"); return false; }
     remove(full);                               /* (FAT can't rename over a file) */
     if (rename(tmp, full) != 0) { snprintf(msg, (size_t)cap, "Saved as %s.new", path); return false; }
     char nm[AN_NAME_LEN + 1];
-    an_patch_name(voice, nm, sizeof(nm));
-    snprintf(msg, (size_t)cap, "Saved %s to User analogue, slot %d", nm, slot + 1);
+    fm_patch_name(voice, nm, sizeof(nm));
+    snprintf(msg, (size_t)cap, "Saved %s to User %s, slot %d", nm, strings ? "strings" : "analogue", slot + 1);
     return true;
 }
+bool bank_save_analogue(const char *path, int slot, const uint8_t *voice, char *msg, int cap) { return save_text(path, slot, voice, msg, cap, false); }
+bool bank_save_strings(const char *path, int slot, const uint8_t *voice, char *msg, int cap) { return save_text(path, slot, voice, msg, cap, true); }

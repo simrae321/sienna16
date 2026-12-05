@@ -47,7 +47,10 @@ is held), at a place along it from the end to the middle, with its decay, dampin
 second string a little out of tune or an octave up, and a body's resonances. The Strings bank, after
 Analogue, holds 21 sounds: guitars, a 12-string, harps, koto, banjo, mandolin, harpsichord, dulcimer,
 basses, pizzicato and bowed strings among them. The delay lines are in PSRAM. Brightness, Decay,
-Release, Vibrato, Detune and Velocity work on them; Attack sets how a bowed string speaks.
+Release, Vibrato, Detune and Velocity work on them; Attack sets how a bowed string speaks. Edit on a
+strings sound opens its own page (how it's played, the string, the second string and the body, the
+level), with the KeyLab's knobs 1-9 and faders 1-2 on it; Save puts it into a slot of
+`sienna/User strings.txt`, a text file of sounds that shows up as the "User strings" bank.
 
 **The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
 one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
@@ -75,7 +78,7 @@ time: tap a step to put the drum there), and with Rec on the pads play into it.
 7. **The loop recorder and metronome.** *Done.*
 8. **The step sequencer.** *Done.*
 9. **Analogue sounds:** Amber 16's engine as a part's sound. *Done:* its voices, the Analogue bank, Amber's backup files and an editor page.
-10. **Strings sounds:** plucked, picked, struck and bowed strings as a part's sound. *Done:* the engine and the Strings bank. Next: an editor page.
+10. **Strings sounds:** plucked, picked, struck and bowed strings as a part's sound. *Done:* the engine, the Strings bank and an editor page.
 
 ## Hardware
 - **The board:** Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4 revision 3 or later, 32 MB flash,
