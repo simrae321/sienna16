@@ -71,6 +71,23 @@ void pk_patch_describe(const uint8_t *patch, char *out, int cap);   /* "Strings 
 
 int pk_factory_count(void);
 void pk_factory_get(int i, uint8_t *patch, size_t size);
+void pk_init_sound(uint8_t *patch, size_t size);           /* a plain picked string, "Init": the editor's start */
+
+/* ------------------------------------------------------------ the user's strings sounds on the card
+ * A text file, a section a sound, every setting by name (0..127):
+ *   # Sienna 16 strings sounds
+ *   [sound 1]
+ *   name = Nylon Guitar
+ *   excite = 40
+ *   ...
+ * A setting left out takes the Init sound's; one not known is passed over. */
+#include <stdio.h>
+#define PK_FILE_HEADER "# Sienna 16 strings sounds"
+bool pk_file_is(FILE *f);                                  /* its first line says so (reads from the start) */
+/* Read the sounds in file order: skip the first `skip`, then up to `max` into out (161 bytes each).
+ * Returns how many the file holds in all. */
+int pk_file_read(FILE *f, int skip, int max, uint8_t (*out)[161], int *got);
+bool pk_file_write(FILE *f, const uint8_t (*patches)[161], int n);   /* false if writing failed */
 
 /* ------------------------------------------------------------ playing */
 /* One sound, worked out from its settings and the macros, ready to play (pk_prepare). */

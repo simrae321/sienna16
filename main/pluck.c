@@ -4,8 +4,10 @@
  */
 /* The string engine: see pluck.h. */
 #include "pluck.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
@@ -145,6 +147,83 @@ void pk_factory_get(int i, uint8_t *patch, size_t size)
 {
     if (i < 0 || i >= NFACTORY) i = 0;
     pk_patch_make(patch, size, s_factory[i].v, s_factory[i].name);
+}
+
+static const uint8_t s_init[PK_COUNT] = { EX_PICK, 64, 30, 70, 50, 45, 40, 40, C1, 0, 0, 80, 100 };
+void pk_init_sound(uint8_t *patch, size_t size) { pk_patch_make(patch, size, s_init, "Init"); }
+
+/* ------------------------------------------------------------ the user's file */
+static const char *const s_key[PK_COUNT] = {
+    "excite", "brightness", "position", "decay", "damping", "release", "body", "body_size",
+    "courses", "detune", "bow_attack", "velocity", "level",
+};
+
+static char *trim(char *t)
+{
+    while (*t && isspace((unsigned char)*t)) t++;
+    char *e = t + strlen(t);
+    while (e > t && isspace((unsigned char)e[-1])) *--e = 0;
+    return t;
+}
+
+bool pk_file_is(FILE *f)
+{
+    char line[64];
+    rewind(f);
+    return fgets(line, sizeof line, f) && !strncmp(line, PK_FILE_HEADER, strlen(PK_FILE_HEADER));
+}
+
+int pk_file_read(FILE *f, int skip, int max, uint8_t (*out)[161], int *got)
+{
+    *got = 0;
+    if (!pk_file_is(f)) return 0;
+    uint8_t v[PK_COUNT];
+    char name[PK_NAME_LEN + 1] = "";
+    int n = 0;
+    bool in = false;
+    char line[128];
+    for (;;) {
+        const bool more = fgets(line, sizeof line, f) != NULL;
+        char *l = more ? trim(line) : NULL;
+        if (!more || *l == '[') {                       /* a sound ends (and perhaps another starts) */
+            if (in) {
+                if (n - 1 >= skip && *got < max) pk_patch_make(out[(*got)++], 161, v, name);
+            }
+            if (!more) break;
+            int slot;
+            in = sscanf(l, "[sound %d]", &slot) == 1;
+            if (in) {
+                n++;
+                memcpy(v, s_init, sizeof(v));
+                snprintf(name, sizeof(name), "Init");
+            }
+            continue;
+        }
+        if (!in || !*l || *l == '#') continue;
+        char *eq = strchr(l, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *k = trim(l), *val = trim(eq + 1);
+        if (!strcmp(k, "name")) { snprintf(name, sizeof(name), "%s", val); continue; }
+        for (int p = 0; p < PK_COUNT; p++)
+            if (!strcmp(k, s_key[p])) {
+                const long x = strtol(val, NULL, 10);
+                v[p] = (uint8_t)(x < 0 ? 0 : x > 127 ? 127 : x);
+            }
+    }
+    return n;
+}
+
+bool pk_file_write(FILE *f, const uint8_t (*patches)[161], int n)
+{
+    bool ok = fprintf(f, "%s\n# A section a sound; every setting 0-127. Made by Sienna 16's strings editor.\n", PK_FILE_HEADER) > 0;
+    for (int i = 0; i < n && ok; i++) {
+        char nm[PK_NAME_LEN + 1];
+        pk_patch_name(patches[i], nm, sizeof(nm));
+        ok = fprintf(f, "\n[sound %d]\nname = %s\n", i + 1, nm) > 0;
+        for (int p = 0; p < PK_COUNT && ok; p++) ok = fprintf(f, "%s = %d\n", s_key[p], patches[i][p]) > 0;
+    }
+    return ok;
 }
 
 /* ------------------------------------------------------------ a sound, ready to play */

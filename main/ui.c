@@ -29,6 +29,7 @@
 #include "analog.h"
 #include "analog_ui.h"
 #include "pluck.h"
+#include "pluck_ui.h"
 #include "arp_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
@@ -756,10 +757,8 @@ static void edit_open(lv_event_t *e)
     (void)e;
     static const editor_hooks_t hooks = { edit_closed, edit_saved };
     if (an_patch_is(s_voice)) anedit_open(s_voice, &hooks);   /* an analogue sound: its own editor */
-    else if (pk_patch_is(s_voice)) {                /* a strings sound: no editor for it yet */
-        lv_label_set_text(s_palg, "The strings editor is still to come");
-        lv_obj_set_style_text_color(s_palg, lv_color_hex(C_ACCENT), 0);
-    } else editor_open(s_voice, &hooks);
+    else if (pk_patch_is(s_voice)) pkedit_open(s_voice, &hooks);   /* a strings sound: its own */
+    else editor_open(s_voice, &hooks);
 }
 
 /* ------------------------------------------------------------ the effects page (step 5)
@@ -1201,6 +1200,7 @@ static void refresh(lv_timer_t *t)
     for (int p = 0; p < SYNTH_PARTS; p++)           /* the synth hadn't taken the last one */
         if (s_up[p].waiting) s_up[p].waiting = !synth_set_patch_part(p, s_up[p].voice);
     anedit_tick();                                  /* the analogue editor: a whole sound still to hand over */
+    pkedit_tick();                                  /* (and the strings editor) */
     fx_follow();                                    /* the knobs, and keeping the effects */
     strip_fade();
     loop_ui_tick();                                 /* the loop: its button, its page, its settings */
@@ -1221,11 +1221,12 @@ static void refresh(lv_timer_t *t)
     UNLOCK();
     transport_buttons(&m);
     /* the knobs and faders, while the editor or the Filter page has them: the page's, or else the effects' */
-    const bool editing = editor_is_open() || anedit_is_open();
+    const bool editing = editor_is_open() || anedit_is_open() || pkedit_is_open();
     if (editing || filter_ui_is_open())
         for (int c = 0; c < 128; c++) {
             if (!(m.cc_moved[c >> 5] & (1u << (c & 31)))) continue;
-            if (editor_is_open() ? editor_control(c, m.cc[c]) : anedit_is_open() ? anedit_control(c, m.cc[c]) : filter_ui_control(c, m.cc[c])) continue;
+            if (editor_is_open() ? editor_control(c, m.cc[c]) : anedit_is_open() ? anedit_control(c, m.cc[c])
+                : pkedit_is_open() ? pkedit_control(c, m.cc[c]) : filter_ui_control(c, m.cc[c])) continue;
             int id = synth_set_for_cc(c);
             if (id >= 0) synth_set(id, m.cc[c]);
         }

@@ -6,6 +6,7 @@
  * with what Amber does for what a file leaves out. */
 #include "bank.h"
 #include "analog.h"
+#include "pluck.h"
 #include "sd.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,6 +141,35 @@ int main(void)
         fclose(f);
         CHECK(!bank_save_analogue("sienna/Other.txt", 0, mine, m, sizeof m));
         printf("saving over a text file: %s\n", m);
+    }
+
+    /* ---- the user's strings sounds (the strings editor's Save): the same, in a file of their own kind */
+    {
+        char m[80];
+        static bank_t u;
+        static uint8_t mine[161], an[161];
+        pk_factory_get(3, mine, sizeof mine);           /* Harp, changed and renamed */
+        uint8_t raw[PK_COUNT];
+        memcpy(raw, mine, PK_COUNT);
+        raw[PK_DECAY] = 9;
+        pk_patch_make(mine, sizeof mine, raw, "Short Harp");
+        CHECK(!bank_read_strings(BANK_STRINGS_USER_PATH, &u));
+        CHECK(bank_save_strings(BANK_STRINGS_USER_PATH, 7, mine, m, sizeof m));
+        printf("%s\n", m);
+        CHECK(bank_read_strings(BANK_STRINGS_USER_PATH, &u) && u.voices == 32 && !memcmp(u.voice[7], mine, 161));
+        an_factory_get(0, an, sizeof an);
+        CHECK(!bank_save_strings(BANK_STRINGS_USER_PATH, 0, an, m, sizeof m));   /* an analogue sound can't go in ... */
+        CHECK(!bank_save_analogue(BANK_STRINGS_USER_PATH, 0, an, m, sizeof m));  /* ... nor an analogue backup over it */
+        CHECK(!bank_save_strings(BANK_ANALOGUE_USER_PATH, 0, mine, m, sizeof m)); /* ... nor strings over a backup */
+        CHECK(!bank_save_strings("sienna/Other.txt", 0, mine, m, sizeof m));
+        bank_scan(m, sizeof m);
+        const int us = bank_find(BANK_STRINGS_USER_PATH "#0");
+        CHECK(us >= BANK_BUILT_IN && !strcmp(bank_name(us), "User strings"));
+        CHECK(bank_load(us, &b) && b.voices == 32 && !memcmp(b.voice[7], mine, 161) && pk_patch_is(b.voice[0]));
+        char nm[20];
+        fm_patch_name(b.voice[7], nm, sizeof nm);
+        printf("the scan: \"%s\", slot 8 \"%s\"\n", bank_name(us), nm);
+        CHECK(!strcmp(nm, "Short Harp"));
     }
 
     remove(SD_ROOT "/synth/patches.txt");           /* gone since the scan */

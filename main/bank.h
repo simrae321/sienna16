@@ -61,3 +61,7 @@ bool bank_save_voice(const char *path, int slot, const uint8_t *voice, char *msg
 #define BANK_ANALOGUE_USER_PATH "sienna/User analogue.txt"
 bool bank_read_analogue(const char *path, bank_t *out);
 bool bank_save_analogue(const char *path, int slot, const uint8_t *voice, char *msg, int cap);
+/* The user's strings sounds (the strings editor): 32 slots in a text file of sounds (pluck.h) */
+#define BANK_STRINGS_USER_PATH "sienna/User strings.txt"
+bool bank_read_strings(const char *path, bank_t *out);
+bool bank_save_strings(const char *path, int slot, const uint8_t *voice, char *msg, int cap);

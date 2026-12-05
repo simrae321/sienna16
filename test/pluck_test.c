@@ -167,6 +167,31 @@ int main(void)
         CHECK(fabs(cents(p1, 130.81)) < 5.0);
     }
 
+    /* ---- the user's file: written and read back, every byte; a setting left out takes Init's */
+    {
+        static uint8_t ps[3][161], back[3][161];
+        for (int i = 0; i < 3; i++) pk_factory_get(i * 7, ps[i], 161);
+        FILE *f = tmpfile();
+        CHECK(f && pk_file_write(f, (const uint8_t (*)[161])ps, 3));
+        int got = 0;
+        CHECK(pk_file_read(f, 0, 3, back, &got) == 3 && got == 3 && !memcmp(ps, back, sizeof ps));
+        CHECK(pk_file_read(f, 2, 3, back, &got) == 3 && got == 1 && !memcmp(back[0], ps[2], 161));   /* skip 2 */
+        fclose(f);
+        f = tmpfile();
+        fprintf(f, "%s\n[sound 1]\nname = Sparse\ndecay = 5\nfrets = 22\n", PK_FILE_HEADER);
+        CHECK(pk_file_read(f, 0, 1, back, &got) == 1 && got == 1);
+        uint8_t init[161];
+        pk_init_sound(init, 161);
+        char nm[20];
+        pk_patch_name(back[0], nm, sizeof nm);
+        CHECK(!strcmp(nm, "Sparse") && back[0][PK_DECAY] == 5 && back[0][PK_LEVEL] == init[PK_LEVEL] && pk_patch_is(back[0]));
+        fclose(f);
+        f = tmpfile();
+        fprintf(f, "# Amber 16 patches\n");
+        CHECK(!pk_file_is(f));
+        fclose(f);
+    }
+
     /* ---- what it costs: 16 voices, two strings each */
     {
         static pk_voice_t vs[16];
