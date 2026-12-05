@@ -25,6 +25,7 @@
 #include "filter_ui.h"
 #include "looper.h"
 #include "fx.h"
+#include "mixfx.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -742,6 +743,7 @@ static void edit_open(lv_event_t *e)
  * seconds after the last change, and come back at start-up. */
 static lv_obj_t *s_fxpage, *s_fx_sl[SET_COUNT], *s_fx_val[SET_COUNT], *s_guard_sw, *s_sync_sw;
 static lv_obj_t *s_rtype_bt[FX_REV_TYPES];          /* the reverb's types */
+static lv_obj_t *s_mixpage, *s_col_bt[COL_TYPES], *s_mot_bt[MOT_TYPES], *s_rot_sw, *s_col_about, *s_mot_about;
 static unsigned s_fx_seen, s_fx_saved;
 static lv_timer_t *s_fx_timer;
 
@@ -782,6 +784,39 @@ static void fx_show(int id)
             const bool on = synth_get(id) == k;
             lv_obj_set_style_bg_color(s_rtype_bt[k], lv_color_hex(on ? C_ACCENT : C_KEY), 0);
             lv_obj_set_style_text_color(s_rtype_bt[k], lv_color_hex(on ? 0x101418 : C_TEXT), 0);
+        }
+        return;
+    }
+    if (id == SET_COL_TYPE || id == SET_MOT_TYPE) { /* Colour & Motion: the type chosen lit, and a line about it */
+        static const char *const col_about[COL_TYPES] = {
+            "Off: the sound as it is.",
+            "Warmth to grit: Amount drives it harder,\nTone takes the top off what it adds.",
+            "Fewer bits and a lower sample rate:\nAmount crushes it further, Tone darkens it.",
+        };
+        static const char *const mot_about[MOT_TYPES] = {
+            "Off: the sound as it is.",
+            "A string-machine shimmer from three moving voices.\nRate: how quickly they move.  Depth: how far.",
+            "Six-stage sweeping notches.\nRate: the sweep's speed.  Depth: how deep and how much it rings.",
+            "A jet-like comb sweep, left and right opposite ways.\nRate: the sweep's speed.  Depth: how far, and its feedback.",
+            "A spinning-speaker cabinet: horn and drum.\nSlow and fast ramp like the real motor.  Depth: its swirl.",
+        };
+        lv_obj_t **bt = id == SET_COL_TYPE ? s_col_bt : s_mot_bt;
+        const int n = id == SET_COL_TYPE ? COL_TYPES : MOT_TYPES, v = synth_get(id);
+        for (int k = 0; k < n; k++) {
+            if (!bt[k]) continue;
+            const bool on = v == k;
+            lv_obj_set_style_bg_color(bt[k], lv_color_hex(on ? C_ACCENT : C_KEY), 0);
+            lv_obj_set_style_text_color(bt[k], lv_color_hex(on ? 0x101418 : C_TEXT), 0);
+        }
+        lv_obj_t *about = id == SET_COL_TYPE ? s_col_about : s_mot_about;
+        if (about && v < n) lv_label_set_text(about, (id == SET_COL_TYPE ? col_about : mot_about)[v]);
+        return;
+    }
+    if (id == SET_ROT_FAST) {
+        bool on = synth_get(id) != 0;
+        if (s_rot_sw && on != lv_obj_has_state(s_rot_sw, LV_STATE_CHECKED)) {
+            if (on) lv_obj_add_state(s_rot_sw, LV_STATE_CHECKED);
+            else lv_obj_remove_state(s_rot_sw, LV_STATE_CHECKED);
         }
         return;
     }
@@ -882,6 +917,10 @@ static void fx_close(lv_event_t *e)
 {
     (void)e;
     if (!s_fxpage) return;
+    if (s_mixpage) { lv_obj_delete(s_mixpage); s_mixpage = NULL; }
+    s_rot_sw = s_col_about = s_mot_about = NULL;
+    memset(s_col_bt, 0, sizeof(s_col_bt));
+    memset(s_mot_bt, 0, sizeof(s_mot_bt));
     lv_obj_delete(s_fxpage);
     s_fxpage = NULL;
     s_guard_sw = s_sync_sw = NULL;
@@ -927,6 +966,86 @@ static void fx_heading(lv_obj_t *p, int x, int y, const char *t)
     kit_box(p, x, y + 18, FX_W, 1, C_LINE);
 }
 
+/* Colour & Motion: a page over the Effects page. Colour (drive, lo-fi) and then motion (ensemble,
+ * phaser, flanger, rotary) work on the whole mix, before the delay and reverb. Touch only: the
+ * KeyLab's knobs and faders keep working the macros and effects underneath. */
+static void mix_type_cb(lv_event_t *e)
+{
+    const int v = (int)(intptr_t)lv_event_get_user_data(e);
+    const int id = v >= 100 ? SET_MOT_TYPE : SET_COL_TYPE;
+    synth_set(id, v % 100);
+    fx_show(id);
+}
+static void mix_rot_cb(lv_event_t *e)
+{
+    synth_set(SET_ROT_FAST, lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED) ? 127 : 0);
+}
+static void mix_close(lv_event_t *e)
+{
+    (void)e;
+    if (!s_mixpage) return;
+    static const int8_t ids[] = { SET_COL_AMOUNT, SET_COL_TONE, SET_MOT_RATE, SET_MOT_DEPTH };
+    for (size_t i = 0; i < sizeof(ids); i++) s_fx_val[ids[i]] = s_fx_sl[ids[i]] = NULL;
+    s_rot_sw = s_col_about = s_mot_about = NULL;
+    memset(s_col_bt, 0, sizeof(s_col_bt));
+    memset(s_mot_bt, 0, sizeof(s_mot_bt));
+    lv_obj_delete(s_mixpage);
+    s_mixpage = NULL;
+}
+static void mix_open(lv_event_t *e)
+{
+    (void)e;
+    if (s_mixpage || !s_fxpage) return;
+    s_mixpage = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    lv_obj_add_flag(s_mixpage, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *t = kit_text(s_mixpage, 16, 16, &lv_font_montserrat_28, C_ACCENT, "COLOUR & MOTION");
+    lv_obj_set_style_text_letter_space(t, 2, 0);
+    kit_text(s_mixpage, 380, 24, &lv_font_montserrat_16, C_DIM, "On the whole mix, before the delay and reverb");
+    kit_button(s_mixpage, 1024 - 12 - 120, 10, 120, 44, "Back", mix_close, NULL);
+    const int c1 = 16, c2 = 268 + 126, y0 = 76, row = 70, wm = 1024 - 16 - c2;
+    fx_heading(s_mixpage, c1, y0, "COLOUR");
+    for (int k = 0, x = c1; k < COL_TYPES; k++) {
+        static const char *const names[COL_TYPES] = { "Off", "Drive", "Lo-fi" };
+        const int w = (FX_W - 8) / 3;
+        s_col_bt[k] = kit_button(s_mixpage, x, y0 + 28, w, 40, names[k], mix_type_cb, (void *)(intptr_t)k);
+        x += w + 4;
+    }
+    fx_control(s_mixpage, SET_COL_AMOUNT, "Amount", c1, y0 + 84);
+    fx_control(s_mixpage, SET_COL_TONE, "Tone", c1, y0 + 84 + row);
+    s_col_about = kit_text(s_mixpage, c1, y0 + 84 + 2 * row + 10, &lv_font_montserrat_12, C_DIM, "");
+    lv_obj_set_style_text_line_space(s_col_about, 4, 0);
+    fx_show(SET_COL_TYPE);
+    lv_obj_t *h = kit_text(s_mixpage, c2, y0, &lv_font_montserrat_12, C_DIM, "MOTION");
+    (void)h;
+    kit_box(s_mixpage, c2, y0 + 18, wm, 1, C_LINE);
+    for (int k = 0, x = c2; k < MOT_TYPES; k++) {
+        static const char *const names[MOT_TYPES] = { "Off", "Ensemble", "Phaser", "Flanger", "Rotary" };
+        const int w = (wm - 4 * (MOT_TYPES - 1)) / MOT_TYPES;
+        s_mot_bt[k] = kit_button(s_mixpage, x, y0 + 28, w, 40, names[k], mix_type_cb, (void *)(intptr_t)(100 + k));
+        x += w + 4;
+    }
+    fx_control(s_mixpage, SET_MOT_RATE, "Rate", c2, y0 + 84);
+    fx_control(s_mixpage, SET_MOT_DEPTH, "Depth", c2 + wm - FX_W, y0 + 84);
+    kit_text(s_mixpage, c2, y0 + 84 + row + 8, &lv_font_montserrat_16, C_TEXT, "Rotary speed");
+    kit_text(s_mixpage, c2 + 150, y0 + 84 + row + 11, &lv_font_montserrat_12, C_DIM, "SLOW");
+    s_rot_sw = lv_switch_create(s_mixpage);         /* on: fast; it ramps there like the motor */
+    lv_obj_set_pos(s_rot_sw, c2 + 196, y0 + 84 + row + 4);
+    lv_obj_set_size(s_rot_sw, 64, 34);
+    lv_obj_set_style_bg_color(s_rot_sw, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_color(s_rot_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_ext_click_area(s_rot_sw, 12);
+    if (synth_get(SET_ROT_FAST)) lv_obj_add_state(s_rot_sw, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(s_rot_sw, mix_rot_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    kit_text(s_mixpage, c2 + 272, y0 + 84 + row + 11, &lv_font_montserrat_12, C_DIM, "FAST");
+    s_mot_about = kit_text(s_mixpage, c2, y0 + 84 + 2 * row + 10, &lv_font_montserrat_12, C_DIM, "");
+    lv_obj_set_style_text_line_space(s_mot_about, 4, 0);
+    fx_show(SET_MOT_TYPE);
+    lv_obj_t *n = kit_text(s_mixpage, c1, 600 - 44, &lv_font_montserrat_12, C_DIM,
+                       "A new type fades in over a few tens of milliseconds, so changing it while you play doesn't click.  "
+                       "Both off: they take no time at all.");
+    lv_obj_set_style_text_line_space(n, 6, 0);
+}
+
 static void fx_open(lv_event_t *e)
 {
     (void)e;
@@ -937,6 +1056,7 @@ static void fx_open(lv_event_t *e)
     lv_obj_set_style_text_letter_space(t, 2, 0);
     kit_text(s_fxpage, 380, 24, &lv_font_montserrat_16, C_DIM, "The same for every patch");
     kit_button(s_fxpage, 1024 - 12 - 120, 10, 120, 44, "Done", fx_close, NULL);
+    kit_button(s_fxpage, 1024 - 12 - 120 - 10 - 190, 10, 190, 44, "Colour & Motion", mix_open, NULL);
     const int c1 = 16, c2 = 268, c3 = 520, c4 = 772, y0 = 76, row = 70;
     fx_heading(s_fxpage, c1, y0, "SHAPE: CENTRE IS AS THE PATCH");
     fx_control(s_fxpage, SET_BRIGHT, "Brightness", c1, y0 + 30);

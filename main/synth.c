@@ -12,6 +12,7 @@
 #include "looper.h"
 #include "steps.h"
 #include "filter.h"
+#include "mixfx.h"
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -108,6 +109,13 @@ static const set_def_t s_def[SET_COUNT] = {
     [SET_LVL_STEPS]   = { "Steps level",    0, 100 },
     [SET_REV_TYPE]    = { "Reverb type",    0, FX_PLATE },
     [SET_DLY_SYNC]    = { "Delay sync",     0, 0 },     /* off */
+    [SET_COL_TYPE]    = { "Colour",         0, COL_OFF },
+    [SET_COL_AMOUNT]  = { "Amount",         0, 40 },
+    [SET_COL_TONE]    = { "Tone",           0, 90 },
+    [SET_MOT_TYPE]    = { "Motion",         0, MOT_OFF },
+    [SET_MOT_RATE]    = { "Rate",           0, 50 },
+    [SET_MOT_DEPTH]   = { "Depth",          0, 80 },
+    [SET_ROT_FAST]    = { "Rotary speed",   0, 0 },     /* slow */
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
@@ -233,6 +241,20 @@ void synth_set_text(int id, char *b, int cap)
         break;
     }
     case SET_DLY_SYNC: snprintf(b, (size_t)cap, "%s", s_set[id] ? "on" : "off"); break;
+    case SET_COL_TYPE: {
+        static const char *const t[COL_TYPES] = { "Off", "Drive", "Lo-fi" };
+        snprintf(b, (size_t)cap, "%s", t[s_set[id] < COL_TYPES ? s_set[id] : 0]);
+        break;
+    }
+    case SET_MOT_TYPE: {
+        static const char *const t[MOT_TYPES] = { "Off", "Ensemble", "Phaser", "Flanger", "Rotary" };
+        snprintf(b, (size_t)cap, "%s", t[s_set[id] < MOT_TYPES ? s_set[id] : 0]);
+        break;
+    }
+    case SET_ROT_FAST: snprintf(b, (size_t)cap, "%s", s_set[id] ? "fast" : "slow"); break;
+    case SET_COL_AMOUNT: case SET_COL_TONE: case SET_MOT_RATE: case SET_MOT_DEPTH:
+        snprintf(b, (size_t)cap, "%d %%", (s_set[id] * 100 + 63) / 127);
+        break;
     case SET_DLY_FB: snprintf(b, (size_t)cap, "%.0f %%", (double)(90.0f * x01(id))); break;
     case SET_REV_TIME: snprintf(b, (size_t)cap, "%.1f s", (double)expo(id, 0.3f, 10.0f)); break;
     case SET_REV_TONE: snprintf(b, (size_t)cap, "%.1f kHz", (double)(expo(id, 1200.0f, 12000.0f) / 1000.0f)); break;
@@ -304,6 +326,10 @@ static void apply_settings(void)
     s_fxp = p;
     s_delay_tempo = looper_tempo();
     fx_set(0, &p);
+    const mixfx_params_t mp = { s_set[SET_COL_TYPE] < COL_TYPES ? s_set[SET_COL_TYPE] : COL_OFF, x01(SET_COL_AMOUNT), x01(SET_COL_TONE),
+                                s_set[SET_MOT_TYPE] < MOT_TYPES ? s_set[SET_MOT_TYPE] : MOT_OFF, x01(SET_MOT_RATE), x01(SET_MOT_DEPTH),
+                                s_set[SET_ROT_FAST] != 0 };
+    mixfx_set(&mp);
 }
 
 /* the limiter (see limit() below) */
@@ -328,6 +354,7 @@ void synth_init(float fs)
     if (!helper) { helper_create(); helper = true; }
     fm_init(fs);
     filter_init(fs);
+    mixfx_init(fs);
     for (int pt = 0; pt < SYNTH_PARTS; pt++) memcpy(s_filt[pt], FILT_DEFAULTS, FP_COUNT);
     s_filt_changes++;
     looper_init(fs);
@@ -792,6 +819,10 @@ void synth_render(float *L, float *R, int n)
                 if (!dc && fabsf(dcy[c] - dcx[c]) < 1e-7f) dcx[c] = dcy[c] = 0.0f;
                 if (fabsf(dcy[c]) < 1e-20f && fabsf(dcx[c]) < 1e-20f) dcx[c] = dcy[c] = 0.0f;   /* (no denormals) */
             }
+        }
+        if (mixfx_active()) {                           /* colour and motion (mixfx.h), on the stereo, before the effects */
+            mixfx_process(left, right, FM_BLOCK);
+            for (int i = 0; i < FM_BLOCK; i++) mono[i] = 0.5f * (left[i] + right[i]);   /* (what goes on to them) */
         }
         for (int i = 0; i < FM_BLOCK; i++) {
             s_gain += (s_gain_to - s_gain) * 0.002f;    /* about 10 ms */
