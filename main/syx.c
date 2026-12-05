@@ -26,6 +26,7 @@ void syx_sanitise(uint8_t *v)
     for (int op = 0; op < FM_OPS; op++)
         for (int p = 0; p < FM_OP_SIZE; p++) v[op * FM_OP_SIZE + p] = lim(v[op * FM_OP_SIZE + p], s_op_max[p]);
     for (int i = FM_PR1; i < FM_NAME; i++) v[i] = lim(v[i], s_voice_max[i - FM_PR1]);
+    for (int op = 1; op <= FM_OPS; op++) v[fm_op_wave(op)] = lim(v[fm_op_wave(op)], FM_WAVE_TYPES - 1);
     for (int i = 0; i < FM_NAME_LEN; i++) {
         uint8_t c = v[FM_NAME + i] & 0x7F;
         v[FM_NAME + i] = (c >= 32 && c < 127) ? c : ' ';
@@ -49,6 +50,11 @@ void syx_unpack(const uint8_t *b, uint8_t *v)
         d[FM_OP_FC] = (s[15] >> 1) & 31;
         d[FM_OP_FF] = s[16];
     }
+    /* the waves (Sienna's own): in the spare bits 4-6 of each operator's byte 11, but only if the voice
+     * carries the mark Sienna writes with them (bits 4-6 of byte 111 set to 5), so stray bits in other
+     * banks' spare places never change a sound */
+    const bool waves = ((b[111] >> 4) & 7) == 5;
+    for (int op = 0; op < FM_OPS; op++) v[FM_WAVES + op] = waves ? (b[op * 17 + 11] >> 4) & 7 : 0;
     for (int k = 0; k < 8; k++) v[FM_PR1 + k] = b[102 + k];   /* pitch envelope */
     v[FM_ALG] = b[110] & 31;
     v[FM_FB] = b[111] & 7;
@@ -82,6 +88,12 @@ void syx_pack(const uint8_t *v, uint8_t *b)
     for (int k = 0; k < 8; k++) b[102 + k] = v[FM_PR1 + k];
     b[110] = v[FM_ALG] & 31;
     b[111] = (uint8_t)((v[FM_OKS] & 1) << 3 | (v[FM_FB] & 7));
+    bool waves = false;                                 /* the waves, if any isn't the sine (see syx_unpack) */
+    for (int op = 0; op < FM_OPS; op++) if (v[FM_WAVES + op] & 7) waves = true;
+    if (waves) {
+        b[111] |= 5 << 4;
+        for (int op = 0; op < FM_OPS; op++) b[op * 17 + 11] |= (uint8_t)((v[FM_WAVES + op] & 7) << 4);
+    }
     b[112] = v[FM_LFS];
     b[113] = v[FM_LFD];
     b[114] = v[FM_LPMD];
@@ -125,11 +137,12 @@ syx_result_t syx_parse(const uint8_t *d, size_t len, uint8_t (*voices)[FM_VOICE_
         }
         if (d[i + 3] == 0x00 && d[i + 4] == 0x01 && d[i + 5] == 0x1B) {        /* one voice */
             size_t have = len - (i + 6);
-            if (have < FM_VOICE_SIZE) continue;
+            if (have < FM_DX7_SIZE) continue;
             const uint8_t *p = d + i + 6;
             r.kind = SYX_VOICE;
-            r.checksum_ok = have > FM_VOICE_SIZE && p[FM_VOICE_SIZE] == checksum(p, FM_VOICE_SIZE);
-            memcpy(voices[0], p, FM_VOICE_SIZE);
+            r.checksum_ok = have > FM_DX7_SIZE && p[FM_DX7_SIZE] == checksum(p, FM_DX7_SIZE);
+            memset(voices[0], 0, FM_VOICE_SIZE);        /* (the DX7's 155 bytes: every operator a sine) */
+            memcpy(voices[0], p, FM_DX7_SIZE);
             syx_sanitise(voices[0]);
             r.voices = 1;
             return r;

@@ -39,7 +39,8 @@
 
 #define FM_OPS        6
 #define FM_BLOCK      32                /* samples worked out at a time (0.67 ms) */
-#define FM_VOICE_SIZE 155               /* one voice, unpacked */
+#define FM_DX7_SIZE   155               /* a DX7 voice, unpacked (its single-voice SysEx) */
+#define FM_VOICE_SIZE 161               /* ... and then each operator's wave (Sienna's own, below) */
 #define FM_NAME_LEN   10
 
 /* Each operator's 21 bytes, in the patch from operator 6 down to operator 1. */
@@ -66,7 +67,18 @@ enum {
     FM_LFS, FM_LFD, FM_LPMD, FM_LAMD, FM_LFKS, FM_LFW, FM_LPMS,    /* the LFO (step 4) */
     FM_TRNSP,                                   /* transpose, 0..48, 24 = none */
     FM_NAME,                                    /* 10 characters */
+    FM_WAVES = FM_NAME + FM_NAME_LEN,           /* (155) each operator's wave, operator 6 first, as above */
 };
+
+/* The operators' waves, beyond the DX7 (which has only the sine): the eight of Yamaha's later
+ * four-operator synths (the TX81Z, DX11). 1 is the DX7's sine, and a DX7 patch has every operator on it.
+ *   1 sine            2 peaked: sine x |sine|, narrower peaks, fewer high harmonics
+ *   3 half sine       the positive halves only (silent between): brighter, with even harmonics
+ *   4 half peaked     ditto from 2
+ *   5..8              1..4 played twice as fast in the first half of the cycle, silent in the second:
+ *                     hollow, reedy and nasal colours */
+#define FM_WAVE_TYPES 8
+static inline int fm_op_wave(int op) { return FM_WAVES + (FM_OPS - op); }
 
 /* the offset of operator op's parameter p (op 1..6, as the DX7 numbers them) */
 static inline int fm_op_offset(int op, int p) { return (FM_OPS - op) * FM_OP_SIZE + p; }
