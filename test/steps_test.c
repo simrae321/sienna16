@@ -4,6 +4,7 @@
  *   cc -O2 -I../main steps_test.c ../main/steps.c ../main/looper.c -lm -o steps_test && ./steps_test */
 #include "steps.h"
 #include "looper.h"
+#include "drums.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,21 @@ static heard_t s_heard[8192];
 static int s_nheard;
 static void emit(const midi_msg_t *m) { if (s_nheard < 8192) s_heard[s_nheard++] = (heard_t){ s_now, *m }; }
 static float L[BLK], R[BLK];
+typedef struct { long at; int drum, vel; } hit_t;
+static hit_t s_hits[1024];
+static int s_nhits;
+static void drum_out(int drum, uint8_t vel) { if (s_nhits < 1024) s_hits[s_nhits++] = (hit_t){ s_now, drum, vel }; }
+/* the hits of one drum from t0: their steps (16ths at 120 BPM, straight) and velocities */
+static int hits_of(int drum, long t0, int *stepn, int *vel, int max)
+{
+    int k = 0;
+    for (int i = 0; i < s_nhits && k < max; i++)
+        if (s_hits[i].drum == drum && s_hits[i].at >= t0) {
+            stepn[k] = (int)lround((double)(s_hits[i].at - t0) / FS / 0.125);
+            vel[k++] = s_hits[i].vel;
+        }
+    return k;
+}
 
 static void block(void)
 {
@@ -172,6 +188,86 @@ int main(void)
     last = s_nheard;
     run_for(0.5);
     CHECK(s_nheard == last);
+    looper_play_stop();
+    block();
+
+    /* ---- the drums: pattern 1's beat plays with its notes, on the steps, accents harder */
+    steps_set_drum_out(drum_out);
+    steps_select(0);
+    steps_enable(true);
+    CHECK(steps_default_notes(0, steps_pattern(0)) && !steps_default_notes(1, steps_pattern(0)));
+    s_nhits = 0;
+    looper_play_stop();
+    t0 = s_now;
+    run_for(2.0 - 0.01);                        /* one time round */
+    int sn[64], vl[64];
+    n = hits_of(DRUM_KICK, t0, sn, vl, 64);
+    printf("drums: %d hits in a bar (expected 15); kicks on", s_nhits);
+    for (int i = 0; i < n; i++) printf(" %d(%d)", sn[i] + 1, vl[i]);
+    printf("\n");
+    CHECK(s_nhits == 15);
+    CHECK(n == 4 && sn[0] == 0 && sn[1] == 4 && sn[2] == 8 && sn[3] == 12 && vl[0] == 127 && vl[1] == 90);
+    n = hits_of(DRUM_HAT_CLOSED, t0, sn, vl, 64);
+    CHECK(n == 8 && sn[7] == 14);
+    n = hits_of(DRUM_CLAP, t0, sn, vl, 64);
+    CHECK(n == 2 && sn[0] == 4 && sn[1] == 12);
+    looper_play_stop();
+    block();
+
+    /* ---- recording the pads while it plays: into the nearest step; one hit just before its step
+     *      isn't played again by the step this time round (it's sounding already), but is next time */
+    steps_select(3);
+    pattern_t *dp = steps_pattern(3);
+    CHECK(dp->drums[2] == 0 && dp->drums[6] == 0);
+    steps_record(true);
+    s_nhits = 0;
+    looper_play_stop();
+    t0 = s_now;
+    while (steps_pos() != 2) block();
+    run_for(0.01);
+    steps_drum_rec(DRUM_SNARE, 100);            /* 10 ms after step 3 started: step 3 */
+    while (steps_pos() != 5) block();
+    run_for(0.105);
+    steps_drum_rec(DRUM_CLAP, 120);             /* 20 ms before step 7: step 7, accented */
+    long hit_at = s_now;
+    run_for(0.1);
+    int seen = 0;
+    for (int i = 0; i < s_nhits; i++) if (s_hits[i].drum == DRUM_CLAP && s_hits[i].at >= hit_at) seen++;
+    printf("recorded live: snare %s step 3, clap %s step 7 (accented %s), clap not played twice: %s\n",
+           dp->drums[2] == (1u << DRUM_SNARE) ? "on" : "NOT on", dp->drums[6] == (1u << DRUM_CLAP) ? "on" : "NOT on",
+           dp->drum_acc[6] == (1u << DRUM_CLAP) ? "yes" : "NO", seen == 0 ? "yes" : "NO");
+    CHECK(dp->drums[2] == (1u << DRUM_SNARE) && dp->drum_acc[2] == 0);
+    CHECK(dp->drums[6] == (1u << DRUM_CLAP) && dp->drum_acc[6] == (1u << DRUM_CLAP));
+    CHECK(seen == 0);
+    s_nhits = 0;
+    while (steps_pos() != 0) block();           /* the next time round: both play from the pattern */
+    long top2 = s_now - BLK;
+    run_for(1.0);
+    n = hits_of(DRUM_CLAP, top2, sn, vl, 64);
+    CHECK(n == 1 && sn[0] == 6 && vl[0] == 127);
+    n = hits_of(DRUM_SNARE, top2, sn, vl, 64);
+    CHECK(n == 1 && sn[0] == 2 && vl[0] == 90);
+    looper_play_stop();
+    block();
+
+    /* ---- recording stopped: into the cursor's step, which stays put, so several drums go on it */
+    unsigned h0 = steps_pad_hits(NULL);
+    steps_set_cursor(9);
+    steps_drum_rec(DRUM_KICK, 100);
+    steps_drum_rec(DRUM_HAT_OPEN, 100);
+    int last_pad;
+    CHECK(steps_pad_hits(&last_pad) == h0 + 2 && last_pad == DRUM_HAT_OPEN);
+    CHECK(dp->drums[9] == ((1u << DRUM_KICK) | (1u << DRUM_HAT_OPEN)) && steps_cursor() == 9);
+    steps_record(false);
+    steps_drum_rec(DRUM_SNARE, 100);            /* Rec off: not recorded (but counted, for the screen) */
+    CHECK(dp->drums[9] == ((1u << DRUM_KICK) | (1u << DRUM_HAT_OPEN)) && steps_pad_hits(NULL) == h0 + 3);
+
+    /* ---- no drum output: the notes play as before (the screen's harness and older tests) */
+    steps_set_drum_out(NULL);
+    s_nhits = 0;
+    looper_play_stop();
+    run_for(0.5);
+    CHECK(s_nhits == 0);
     looper_play_stop();
     block();
 
