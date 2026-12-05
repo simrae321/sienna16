@@ -851,3 +851,76 @@ int an_backup_read(FILE *f, int skip, int max, uint8_t (*out)[161], int *got)
     if (in) finish(&r, n - 1, skip, max, out, got);
     return n;
 }
+
+bool an_backup_write(FILE *f, const uint8_t (*pt)[161], int n)
+{
+    fprintf(f, BACKUP_HEADER ", format 1\n# Written by Sienna 16: one [slot N] section per patch, settings 0-127, as Amber 16 writes them.\n");
+    for (int i = 0; i < n; i++) {
+        char nm[AN_NAME_LEN + 1];
+        an_patch_name(pt[i], nm, sizeof nm);
+        fprintf(f, "\n[slot %d]\nname = %s\n", i + 1, nm[0] ? nm : "Untitled");
+        for (int k = 0; k < AN_COUNT; k++) fprintf(f, "%s = %d\n", s_key[k], pt[i][k] > 127 ? 127 : pt[i][k]);
+    }
+    return !ferror(f);
+}
+
+/* ------------------------------------------------------------ what a setting means (Amber's words) */
+static void fmt_time(float t, char *b, int n)
+{
+    if (t < 0.9995f) snprintf(b, (size_t)n, "%d ms", (int)(t * 1000.0f + 0.5f));
+    else snprintf(b, (size_t)n, "%.*f s", t < 9.95f ? 2 : 1, (double)t);
+}
+
+void an_param_text(int p, const uint8_t *r, char *b, int n)
+{
+    static const char *const waves[3] = { "Saw", "Pulse", "Triangle" };
+    static const char *const filters[4] = { "Low-pass 12", "Ladder 24", "High-pass", "Band-pass" };
+    static const char *const modes[3] = { "Poly", "Mono", "Legato" };
+    const size_t cap = (size_t)n;
+    switch (p) {
+    case AN_CUTOFF: {
+        const float f = expo(r, p, 40.0f, 16000.0f);
+        if (f < 999.5f) snprintf(b, cap, "%d Hz", (int)(f + 0.5f));
+        else snprintf(b, cap, "%.1f kHz", (double)(f / 1000.0f));
+        break;
+    }
+    case AN_RESO: case AN_KEYTRACK: case AN_AMP_S: case AN_FLT_S:
+        snprintf(b, cap, "%d %%", (int)(x01(r, p) * 100.0f + 0.5f));
+        break;
+    case AN_FENV: snprintf(b, cap, "+%.1f oct", (double)(6.0f * x01(r, p))); break;
+    case AN_MIX: {
+        const int sq = (int)(x01(r, p) * 100.0f + 0.5f);
+        snprintf(b, cap, sq == 0 ? "Osc 1" : sq == 100 ? "Osc 2" : "%d / %d", 100 - sq, sq);
+        break;
+    }
+    case AN_OSC1_WAVE: case AN_OSC2_WAVE: snprintf(b, cap, "%s", waves[wave_of(r, p)]); break;
+    case AN_PW: snprintf(b, cap, "%d %%", (int)((0.5f - 0.45f * x01(r, p)) * 100.0f + 0.5f)); break;
+    case AN_PWM: case AN_SUB: case AN_NOISE:
+        if (r[p]) snprintf(b, cap, "%d %%", (int)(x01(r, p) * 100.0f + 0.5f)); else snprintf(b, cap, "Off");
+        break;
+    case AN_FILTER_TYPE: snprintf(b, cap, "%s", filters[r[p] * 4 / 128]); break;
+    case AN_DETUNE: { const float x = x01(r, p); snprintf(b, cap, "%.1f cents", (double)(50.0f * x * x)); break; }
+    case AN_LFO_RATE: { const float hz = expo(r, p, 0.1f, 20.0f); snprintf(b, cap, "%.*f Hz", hz < 9.95f ? 1 : 0, (double)hz); break; }
+    case AN_LFO_FILTER: if (r[p]) snprintf(b, cap, "%.1f oct", (double)(3.0f * x01(r, p))); else snprintf(b, cap, "Off"); break;
+    case AN_GLIDE: if (r[p] >= 2) fmt_time(expo(r, p, 0.005f, 1.0f), b, n); else snprintf(b, cap, "Off"); break;
+    case AN_AMP_A: case AN_FLT_A: fmt_time(attack_s(r, p), b, n); break;
+    case AN_AMP_D: case AN_AMP_R: case AN_FLT_D: case AN_FLT_R: fmt_time(decay_s(r, p), b, n); break;
+    case AN_OSC2_OCT: snprintf(b, cap, "%s", r[p] < 43 ? "Octave down" : r[p] < 85 ? "Same" : "Octave up"); break;
+    case AN_VOICE_MODE: snprintf(b, cap, "%s", modes[r[p] * 3 / 128]); break;
+    case AN_UNISON: {
+        const int u = s_uni_n[r[p] * 6 / 128];
+        if (u == 1) snprintf(b, cap, "Off"); else snprintf(b, cap, "%d voices", u);
+        break;
+    }
+    case AN_UNI_DETUNE: snprintf(b, cap, "%d cents", (int)(50.0f * x01(r, p) + 0.5f)); break;
+    case AN_DRIVE:
+        if (r[p]) snprintf(b, cap, "+%.0f dB", (double)(20.0f * log10f(drive_gain(x01(r, p))))); else snprintf(b, cap, "Off");
+        break;
+    case AN_LEVEL: {
+        const float lv = r[p] / 110.0f, g = lv * lv;
+        if (g <= 0.0f) snprintf(b, cap, "Off"); else snprintf(b, cap, "%+.1f dB", (double)(20.0f * log10f(g)));
+        break;
+    }
+    default: snprintf(b, cap, "%d", r[p]); break;
+    }
+}

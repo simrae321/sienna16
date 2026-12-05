@@ -105,6 +105,43 @@ int main(void)
     an_patch_name(b.voice[0], nm, sizeof nm);
     CHECK(!strcmp(nm, "Lead Copy") && b.voice[0][AN_GLIDE] == 45);   /* slot 6: Lead's glide */
 
+    /* ---- the user's analogue sounds (the analogue editor's Save): made with 32 slots when first saved
+     * to, slots kept, readable by Amber 16 (the same format), found by the scan */
+    {
+        char m[80];
+        static bank_t u;
+        static uint8_t mine[161];
+        an_factory_get(5, mine, sizeof mine);           /* Lead, renamed and changed */
+        uint8_t raw[AN_COUNT];
+        memcpy(raw, mine, AN_COUNT);
+        raw[AN_CUTOFF] = 3;
+        an_patch_make(mine, sizeof mine, raw, "Sienna Lead");
+        CHECK(!bank_read_analogue(BANK_ANALOGUE_USER_PATH, &u));
+        CHECK(bank_save_analogue(BANK_ANALOGUE_USER_PATH, 4, mine, m, sizeof m));
+        printf("%s\n", m);
+        CHECK(bank_read_analogue(BANK_ANALOGUE_USER_PATH, &u) && u.voices == 32);
+        CHECK(!memcmp(u.voice[4], mine, 161));          /* every byte back as it went */
+        an_patch_name(u.voice[0], nm, sizeof nm);
+        CHECK(!strcmp(nm, "Init"));
+        an_factory_get(0, mine, sizeof mine);
+        CHECK(bank_save_analogue(BANK_ANALOGUE_USER_PATH, 31, mine, m, sizeof m));
+        CHECK(bank_read_analogue(BANK_ANALOGUE_USER_PATH, &u) && u.voices == 32 && !memcmp(u.voice[31], mine, 161));
+        an_patch_name(u.voice[4], nm, sizeof nm);
+        CHECK(!strcmp(nm, "Sienna Lead") && u.voice[4][AN_CUTOFF] == 3);
+        bank_scan(m, sizeof m);
+        const int ui = bank_find(BANK_ANALOGUE_USER_PATH "#0");
+        CHECK(ui > 1 && !strcmp(bank_name(ui), "User analogue"));
+        CHECK(!bank_save_analogue(BANK_ANALOGUE_USER_PATH, 32, mine, m, sizeof m));
+        static uint8_t fm[161];                           /* an FM sound can't go in */
+        memset(fm, 0, sizeof fm);
+        CHECK(!bank_save_analogue(BANK_ANALOGUE_USER_PATH, 0, fm, m, sizeof m));
+        f = fopen(SD_ROOT "/sienna/Other.txt", "w");      /* something else at that path is never written over */
+        fprintf(f, "my shopping list\n");
+        fclose(f);
+        CHECK(!bank_save_analogue("sienna/Other.txt", 0, mine, m, sizeof m));
+        printf("saving over a text file: %s\n", m);
+    }
+
     remove(SD_ROOT "/synth/patches.txt");           /* gone since the scan */
     CHECK(!bank_load(a1, &b));
     printf("gone: %s\n", b.problem);

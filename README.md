@@ -34,7 +34,10 @@ oscillators with sync and ring modulation, a sub-oscillator and noise, four filt
 ladder, drive, two LFOs and a six-route modulation matrix; poly, mono or legato, with glide and
 unison). The Analogue bank, next to Built-in, holds 32 of Amber 16's sounds, and Amber 16's own
 backup (`synth/patches.txt`, made by its Backup button) shows up as banks of your Amber sounds, as
-does any such backup file put in `sienna` or its folders. The sound controls work on
+does any such backup file put in `sienna` or its folders. Edit on an analogue sound opens its own
+page: the oscillators, the filter and LFO 1, both envelopes, and how it's played (poly, mono or legato,
+unison, glide, level), with the KeyLab's knobs and faders as on Amber 16. Save puts it into a slot of
+`sienna/User analogue.txt`, a backup file of Amber's kind. The sound controls work on
 them too, and the parts share the 16 voices whichever kind they play.
 
 **The step sequencer:** the Steps button opens 8 patterns of up to 16 steps (from Amber 16's): each
@@ -51,7 +54,7 @@ plays. It runs on the loop recorder's clock: the same tempo and Play/Stop, so st
 6. **The patch editor.** *Done,* with the KeyLab's knobs and faders following its pages.
 7. **The loop recorder and metronome.** *Done.*
 8. **The step sequencer.** *Done.*
-9. **Analogue sounds:** Amber 16's engine as a part's sound. *Its voices, the Analogue bank and Amber's backup files are in;* an editor is next.
+9. **Analogue sounds:** Amber 16's engine as a part's sound. *Done:* its voices, the Analogue bank, Amber's backup files and an editor page.
 
 ## Hardware
 - **The board:** Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4 revision 3 or later, 32 MB flash,

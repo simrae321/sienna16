@@ -205,6 +205,25 @@ int main(void)
         CHECK(fast > 1.5 * slow);
     }
 
+    /* ---- the editor's changes (synth_edit) reach the notes already sounding */
+    {
+        synth_init(48000);
+        set_part(SYNTH_KEYS, s_an[find("Warm Saw")]);
+        msg(0x90, 48, 100);
+        render(100);
+        measure();
+        render(100);
+        const double before = sqrt(s_diff / (double)s_n) / rms();
+        synth_edit(AN_CUTOFF, 5);                       /* the cutoff right down, while it plays */
+        synth_edit(AN_FILTER_TYPE, 48);                 /* and the ladder */
+        render(20);
+        measure();
+        render(100);
+        const double after = sqrt(s_diff / (double)s_n) / (rms() + 1e-12);
+        printf("an edit while playing: brightness %.3f, then %.3f\n", before, after);
+        CHECK(after < 0.3 * before && !s_bad);
+    }
+
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

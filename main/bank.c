@@ -386,3 +386,57 @@ bool bank_save_voice(const char *path, int slot, const uint8_t *voice, char *msg
     snprintf(msg, (size_t)cap, "Saved %s to User, slot %d", nm, slot + 1);
     return true;
 }
+
+/* ------------------------------------------------------------ the user's analogue sounds */
+bool bank_read_analogue(const char *path, bank_t *b)
+{
+    memset(b, 0, sizeof(*b));
+    char msg[48], full[PATH_LEN * 2 + 16];
+    if (!mount(msg, sizeof(msg))) { snprintf(b->problem, sizeof(b->problem), "No card"); return false; }
+    snprintf(full, sizeof(full), "%s/%s", SD_ROOT, path);
+    FILE *f = fopen(full, "r");
+    if (!f) { snprintf(b->problem, sizeof(b->problem), "Not there yet"); return false; }
+    const bool is = an_backup_is(f);
+    int got = 0;
+    if (is) an_backup_read(f, 0, SYX_BANK_VOICES, b->voice, &got);
+    fclose(f);
+    b->voices = got;
+    if (!is) { snprintf(b->problem, sizeof(b->problem), "Not an analogue backup"); return false; }
+    b->info.kind = SYX_BANK;
+    b->info.voices = got;
+    b->info.checksum_ok = true;
+    return true;
+}
+
+bool bank_save_analogue(const char *path, int slot, const uint8_t *voice, char *msg, int cap)
+{
+    if (slot < 0 || slot >= SYX_BANK_VOICES) { snprintf(msg, (size_t)cap, "No such slot"); return false; }
+    if (!an_patch_is(voice)) { snprintf(msg, (size_t)cap, "Not an analogue sound"); return false; }
+    static bank_t b;                            /* (static: 5 KB) */
+    if (!bank_read_analogue(path, &b)) {
+        if (!strcmp(b.problem, "Not an analogue backup")) {
+            snprintf(msg, (size_t)cap, "%s isn't an analogue backup: not changed", path);   /* never overwrite something else */
+            return false;
+        }
+        b.voices = 0;
+    }
+    uint8_t raw[AN_COUNT];
+    for (int p = 0; p < AN_COUNT; p++) raw[p] = an_param_initial(p);
+    for (int k = b.voices; k < SYX_BANK_VOICES; k++) an_patch_make(b.voice[k], FM_VOICE_SIZE, raw, "Init");   /* new slots */
+    memcpy(b.voice[slot], voice, FM_VOICE_SIZE);
+    char full[PATH_LEN * 2 + 16], tmp[PATH_LEN * 2 + 20];
+    snprintf(full, sizeof(full), "%s/%s", SD_ROOT, path);
+    snprintf(tmp, sizeof(tmp), "%s.new", full);
+    if (!mount(msg, cap)) return false;
+    FILE *f = fopen(tmp, "w");
+    if (!f) { snprintf(msg, (size_t)cap, "Couldn't write to the card"); return false; }
+    bool ok = an_backup_write(f, (const uint8_t (*)[161])b.voice, SYX_BANK_VOICES);
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove(tmp); snprintf(msg, (size_t)cap, "Couldn't write to the card"); return false; }
+    remove(full);                               /* (FAT can't rename over a file) */
+    if (rename(tmp, full) != 0) { snprintf(msg, (size_t)cap, "Saved as %s.new", path); return false; }
+    char nm[AN_NAME_LEN + 1];
+    an_patch_name(voice, nm, sizeof(nm));
+    snprintf(msg, (size_t)cap, "Saved %s to User analogue, slot %d", nm, slot + 1);
+    return true;
+}

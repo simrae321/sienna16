@@ -27,6 +27,7 @@
 #include "fx.h"
 #include "mixfx.h"
 #include "analog.h"
+#include "analog_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -744,12 +745,8 @@ static void edit_open(lv_event_t *e)
 {
     (void)e;
     static const editor_hooks_t hooks = { edit_closed, edit_saved };
-    if (an_patch_is(s_voice)) {                     /* (the FM editor: not for an analogue sound) */
-        lv_label_set_text(s_palg, "Analogue sounds can't be edited here yet");
-        lv_obj_set_style_text_color(s_palg, lv_color_hex(C_ACCENT), 0);
-        return;
-    }
-    editor_open(s_voice, &hooks);
+    if (an_patch_is(s_voice)) anedit_open(s_voice, &hooks);   /* an analogue sound: its own editor */
+    else editor_open(s_voice, &hooks);
 }
 
 /* ------------------------------------------------------------ the effects page (step 5)
@@ -1188,6 +1185,7 @@ static void refresh(lv_timer_t *t)
     static unsigned seen = ~0u;
     for (int p = 0; p < SYNTH_PARTS; p++)           /* the synth hadn't taken the last one */
         if (s_up[p].waiting) s_up[p].waiting = !synth_set_patch_part(p, s_up[p].voice);
+    anedit_tick();                                  /* the analogue editor: a whole sound still to hand over */
     fx_follow();                                    /* the knobs, and keeping the effects */
     strip_fade();
     loop_ui_tick();                                 /* the loop: its button, its page, its settings */
@@ -1207,15 +1205,16 @@ static void refresh(lv_timer_t *t)
     UNLOCK();
     transport_buttons(&m);
     /* the knobs and faders, while the editor or the Filter page has them: the page's, or else the effects' */
-    if (editor_is_open() || filter_ui_is_open())
+    const bool editing = editor_is_open() || anedit_is_open();
+    if (editing || filter_ui_is_open())
         for (int c = 0; c < 128; c++) {
             if (!(m.cc_moved[c >> 5] & (1u << (c & 31)))) continue;
-            if (editor_is_open() ? editor_control(c, m.cc[c]) : filter_ui_control(c, m.cc[c])) continue;
+            if (editor_is_open() ? editor_control(c, m.cc[c]) : anedit_is_open() ? anedit_control(c, m.cc[c]) : filter_ui_control(c, m.cc[c])) continue;
             int id = synth_set_for_cc(c);
             if (id >= 0) synth_set(id, m.cc[c]);
         }
-    if (m.program >= 0 && !editor_is_open()) choose_voice(m.program);   /* a program change: that voice (not while editing) */
-    if (!editor_is_open()) {                        /* the main encoder: voices, and a press for the next bank */
+    if (m.program >= 0 && !editing) choose_voice(m.program);   /* a program change: that voice (not while editing) */
+    if (!editing) {                        /* the main encoder: voices, and a press for the next bank */
         if (m.enc) encoder_voice(m.enc);
         if (m.enc_press) encoder_bank();
         if (m.part_next % SYNTH_PARTS && !s_browser) part_select((s_sel + (int)(m.part_next % SYNTH_PARTS)) % SYNTH_PARTS);

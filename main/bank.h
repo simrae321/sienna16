@@ -52,3 +52,9 @@ bool bank_read_path(const char *path, bank_t *out);
 /* Put one voice into slot 0..31 of the bank at path, keeping the rest. A missing file starts as 32
  * INIT VOICEs. Written to a new file first, then swapped in, so a failed write leaves the old one. */
 bool bank_save_voice(const char *path, int slot, const uint8_t *voice, char *msg, int cap);
+
+/* The user's analogue sounds (the analogue editor): 32 slots in a backup file of Amber 16's kind
+ * (analog.h), so Amber 16 can read it too. A missing file starts as 32 "Init" sounds. */
+#define BANK_ANALOGUE_USER_PATH "sienna/User analogue.txt"
+bool bank_read_analogue(const char *path, bank_t *out);
+bool bank_save_analogue(const char *path, int slot, const uint8_t *voice, char *msg, int cap);
