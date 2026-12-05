@@ -28,6 +28,7 @@
 #include "mixfx.h"
 #include "analog.h"
 #include "analog_ui.h"
+#include "pluck.h"
 #include "arp_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
@@ -406,6 +407,12 @@ static void show_patch(void)
         lv_label_set_text(s_palg, d);
         return;
     }
+    if (pk_patch_is(s_voice)) {                     /* a strings sound: how it's played, its courses, its body */
+        char d[80];
+        pk_patch_describe(s_voice, d, sizeof(d));
+        lv_label_set_text(s_palg, d);
+        return;
+    }
     const int alg = s_voice[FM_ALG] & 31;
     int c = 0;
     for (int op = 1; op <= FM_OPS; op++) c += fm_alg_carrier(alg, op);
@@ -453,7 +460,7 @@ static void show_card(bool found, const char *msg)
     char b[64];
     lv_label_set_text(s_sd1, found ? "Card found" : msg);
     lv_obj_set_style_text_color(s_sd1, lv_color_hex(found ? C_OK : C_ACCENT), 0);
-    int n = bank_count() - 2;                       /* (not the two built in) */
+    int n = bank_count() - BANK_BUILT_IN;           /* (not the ones built in) */
     if (!found) snprintf(b, sizeof(b), "Put in a FAT card, then Check");
     else if (!n) snprintf(b, sizeof(b), "No .syx banks on it yet");
     else snprintf(b, sizeof(b), "%d bank%s found", n, n == 1 ? "" : "s");
@@ -558,7 +565,7 @@ static void browser_open(lv_event_t *e)
     const int n = bank_count();
     snprintf(b, sizeof(b), "for the %s part", PART_NAME[s_sel]);
     kit_text(s_browser, 280, 24, &lv_font_montserrat_16, PART_COLOUR[s_sel], b);
-    snprintf(b, sizeof(b), "%d bank%s on the card, and the built-in sounds", n - 2, n - 2 == 1 ? "" : "s");   /* (two built in: FM and analogue) */
+    snprintf(b, sizeof(b), "%d bank%s on the card, and the built-in sounds", n - BANK_BUILT_IN, n - BANK_BUILT_IN == 1 ? "" : "s");   /* (FM, analogue and strings built in) */
     kit_text(s_browser, 440, 24, &lv_font_montserrat_16, C_DIM, b);
     kit_button(s_browser, 1024 - 12 - 120, 10, 120, 44, "Done", browser_close, NULL);
 
@@ -749,7 +756,10 @@ static void edit_open(lv_event_t *e)
     (void)e;
     static const editor_hooks_t hooks = { edit_closed, edit_saved };
     if (an_patch_is(s_voice)) anedit_open(s_voice, &hooks);   /* an analogue sound: its own editor */
-    else editor_open(s_voice, &hooks);
+    else if (pk_patch_is(s_voice)) {                /* a strings sound: no editor for it yet */
+        lv_label_set_text(s_palg, "The strings editor is still to come");
+        lv_obj_set_style_text_color(s_palg, lv_color_hex(C_ACCENT), 0);
+    } else editor_open(s_voice, &hooks);
 }
 
 /* ------------------------------------------------------------ the effects page (step 5)

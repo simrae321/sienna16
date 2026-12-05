@@ -14,6 +14,7 @@
 #include "filter.h"
 #include "mixfx.h"
 #include "analog.h"
+#include "pluck.h"
 #include "arp.h"
 #include "drums.h"
 #ifdef ESP_PLATFORM
@@ -39,6 +40,7 @@ typedef struct {
     float bend;                                         /* the pitch bend, as a ratio */
     bool pedal;
     an_part_t ap;                                       /* the part's playing of an analogue sound (analog.h) */
+    pk_part_t kp;                                       /* ... and of a strings sound (pluck.h) */
 } part_t;
 static part_t s_part[SYNTH_PARTS];
 static int s_sel;                                       /* the part synth_set_patch and synth_edit change (the screen's) */
@@ -56,27 +58,32 @@ static uint8_t s_key_part[128];                         /* the part each key hel
 static AN_RAM an_sound_t s_ans[SYNTH_PARTS][2];
 #define ANALOGUE(pt) an_patch_is(SLOT(pt))                /* the part's sound now is analogue */
 #define AN_SOUND(pt) (&s_ans[pt][s_part[pt].cur])
+static AN_RAM pk_sound_t s_pks[SYNTH_PARTS][2];         /* a strings sound in a slot, likewise */
+#define STRINGS(pt) pk_patch_is(SLOT(pt))
+#define PK_SOUND(pt) (&s_pks[pt][s_part[pt].cur])
+_Static_assert(PK_VOICES >= SYNTH_VOICES, "each voice its own strings");
 
 /* edits to a part's patch (the editor): part << 24 | offset << 8 | value, one task in, the audio task out */
 #define EQLEN 256
 static uint32_t s_eq[EQLEN];
 static volatile uint32_t s_eqw, s_eqr;
 
-/* A voice plays either kind of sound: FM (fm) or analogue (a, when an is set). */
+/* A voice plays any kind of sound: FM (fm), analogue (a, when an is set) or strings (k, when pk is). */
 typedef struct {
     fm_voice_t fm;
     an_voice_t a;
-    bool an;
+    pk_voice_t k;
+    bool an, pk;
     filt_voice_t filt;                                  /* its filter (filter.h), with its part's settings */
     int part;
     bool sus;                                           /* the key is up, but the pedal holds it */
     uint32_t age;                                       /* when it started, or was let go */
 } voice_t;
-static inline bool v_active(const voice_t *v) { return v->an ? an_voice_active(&v->a) : v->fm.active; }
-static inline int v_note(const voice_t *v) { return v->an ? v->a.note : v->fm.note; }
-static inline bool v_held(const voice_t *v) { return v->an ? v->a.gate : v->fm.held; }
-static inline const uint8_t *v_patch(const voice_t *v) { return v->an ? v->a.patch : v->fm.patch; }
-static inline void v_stop(voice_t *v) { v->fm.active = false; an_voice_stop(&v->a); }
+static inline bool v_active(const voice_t *v) { return v->pk ? pk_voice_active(&v->k) : v->an ? an_voice_active(&v->a) : v->fm.active; }
+static inline int v_note(const voice_t *v) { return v->pk ? v->k.note : v->an ? v->a.note : v->fm.note; }
+static inline bool v_held(const voice_t *v) { return v->pk ? v->k.gate : v->an ? v->a.gate : v->fm.held; }
+static inline const uint8_t *v_patch(const voice_t *v) { return v->pk ? v->k.patch : v->an ? v->a.patch : v->fm.patch; }
+static inline void v_stop(voice_t *v) { v->fm.active = false; an_voice_stop(&v->a); pk_voice_stop(&v->k); }
 
 /* each part's filter settings (filter.h): written by the screen, read a block at a time */
 static uint8_t s_filt[SYNTH_PARTS][FP_COUNT];
@@ -367,6 +374,7 @@ static void apply_settings(void)
     for (int pt = 0; pt < SYNTH_PARTS; pt++)            /* the analogue sounds, worked out again with them */
         for (int k = 0; k < 2; k++)
             if (an_patch_is(s_part[pt].slot[k])) an_prepare(&s_ans[pt][k], s_part[pt].slot[k], &s_anm);
+            else if (pk_patch_is(s_part[pt].slot[k])) pk_prepare(&s_pks[pt][k], s_part[pt].slot[k], &s_anm);
     set_pan(s_set[SET_WIDTH]);
     for (int pt = 0; pt < SYNTH_PARTS; pt++) s_pg[pt] = part_gain(SET_LVL_KEYS + pt);
     s_dsend = send_taper(SET_DLY_LEVEL);
@@ -408,6 +416,7 @@ void synth_init(float fs)
     if (!helper) { helper_create(); helper = true; }
     fm_init(fs);
     an_init(fs);
+    pk_init(fs);
     filter_init(fs);
     mixfx_init(fs);
     for (int pt = 0; pt < SYNTH_PARTS; pt++) memcpy(s_filt[pt], FILT_DEFAULTS, FP_COUNT);
@@ -419,7 +428,7 @@ void synth_init(float fs)
     drum_init(fs);
     s_rate = fs;
     memset(s_v, 0, sizeof(s_v));
-    for (int i = 0; i < SYNTH_VOICES; i++) an_voice_init(&s_v[i].a, i);
+    for (int i = 0; i < SYNTH_VOICES; i++) { an_voice_init(&s_v[i].a, i); pk_voice_init(&s_v[i].k, i); s_v[i].pk = false; }
     s_qw = s_qr = 0;
     memset(s_part, 0, sizeof(s_part));
     for (int pt = 0; pt < SYNTH_PARTS; pt++) {
@@ -429,6 +438,7 @@ void synth_init(float fs)
         fm_lfo_patch_of(&P->lfo, P->slot[0]);
         P->bend = 1.0f;
         an_part_reset(&P->ap);
+        pk_part_reset(&P->kp);
     }
     s_sel = SYNTH_KEYS;
     s_live = SYNTH_KEYS;
@@ -490,12 +500,13 @@ static void take_edits(void)
         const int pt = (int)(e >> 24) % SYNTH_PARTS, off = (int)((e >> 8) & 0xFFFF);
         SLOT(pt)[off] = (uint8_t)(e & 0xFF);
         __atomic_store_n(&s_eqr, s_eqr + 1, __ATOMIC_RELEASE);
-        if (ANALOGUE(pt)) { ans |= 1u << pt; continue; }   /* (an analogue sound: worked out again below) */
+        if (ANALOGUE(pt) || STRINGS(pt)) { ans |= 1u << pt; continue; }   /* (analogue or strings: worked out again below) */
         if (off < FM_PR1 || off == FM_TRNSP || (off >= FM_PR1 && off < FM_ALG)) ops |= 1u << pt;
         if (off >= FM_LFS && off <= FM_LFW) lfo |= 1u << pt;
     }
     for (int pt = 0; pt < SYNTH_PARTS; pt++) {
-        if (ans & (1u << pt)) an_prepare(AN_SOUND(pt), SLOT(pt), &s_anm);   /* its notes hear it at once */
+        if ((ans & (1u << pt)) && ANALOGUE(pt)) an_prepare(AN_SOUND(pt), SLOT(pt), &s_anm);   /* its notes hear it at once */
+        if ((ans & (1u << pt)) && STRINGS(pt)) pk_prepare(PK_SOUND(pt), SLOT(pt), &s_anm);
         if (lfo & (1u << pt)) fm_lfo_patch_of(&s_part[pt].lfo, SLOT(pt));
         if (ops & (1u << pt))
             for (int i = 0; i < SYNTH_VOICES; i++)
@@ -519,6 +530,8 @@ static void take_patch(int pt)
         an_prepare(&s_ans[pt][slot], P->slot[slot], &s_anm);
         P->ap.nheld = 0;
         for (int k = 0; k < 8; k++) P->ap.stack[k] = -1;
+    } else if (pk_patch_is(P->slot[slot])) {            /* strings: worked out */
+        pk_prepare(&s_pks[pt][slot], P->slot[slot], &s_anm);
     } else {
         fm_lfo_patch_of(&P->lfo, P->slot[slot]);        /* the part's LFO follows its patch */
     }
@@ -550,6 +563,7 @@ static void an_start(voice_t *v, int pt, int note, int vel, float det, float gai
 {
     const bool other = !v->an || v->a.patch != SLOT(pt) || !an_voice_active(&v->a);
     if (other) { v->fm.active = false; if (v->an && v->a.patch != SLOT(pt)) an_voice_stop(&v->a); }
+    if (v->pk) { pk_voice_stop(&v->k); v->pk = false; }
     filter_note_on(&v->filt, note, vel, !other && v->a.note == note);
     v->an = true;
     v->part = pt;
@@ -623,10 +637,30 @@ static bool an_note_off(int pt, int note)
     return true;
 }
 
+/* ------------------------------------------------------------ strings notes (pluck.h): one voice a note */
+static void pk_note_on(int pt, int note, int vel)
+{
+    voice_t *v = pick_voice(pt, note, 0);
+    if (!v->pk || v->k.patch != SLOT(pt)) {             /* taken from another sound: start afresh */
+        v->fm.active = false;
+        an_voice_stop(&v->a);
+        v->an = false;
+        pk_voice_stop(&v->k);
+    }
+    filter_note_on(&v->filt, note, vel, pk_voice_active(&v->k) && v->k.note == note);
+    v->pk = true;
+    v->part = pt;
+    pk_voice_start(&v->k, SLOT(pt), PK_SOUND(pt), note, vel);
+    v->sus = false;
+    v->age = s_clock;
+}
+
 static void note_on(int pt, int note, int vel)
 {
     if (ANALOGUE(pt)) { an_note_on(pt, note, vel); return; }
+    if (STRINGS(pt)) { pk_note_on(pt, note, vel); return; }
     voice_t *v = pick_voice(pt, note, 0);
+    if (v->pk) { pk_voice_stop(&v->k); v->pk = false; v->fm.active = false; }   /* (was strings: start afresh) */
     if (v->an) { an_voice_stop(&v->a); v->an = false; v->fm.active = false; }   /* (was analogue: start afresh) */
     if (v->fm.active && v->fm.patch != SLOT(pt)) v->fm.active = false;   /* taken from another sound: start afresh */
     filter_note_on(&v->filt, note, vel, v->fm.active && v->fm.note == note);   /* (the same note again: its filter carries on) */
@@ -642,7 +676,8 @@ static void release(voice_t *v)
 {
     v->sus = false;
     v->age = s_clock;
-    if (v->an) an_voice_release(&v->a);
+    if (v->pk) pk_voice_release(&v->k);
+    else if (v->an) an_voice_release(&v->a);
     else fm_voice_off(&v->fm);
     filter_note_off(&v->filt);
 }
@@ -672,6 +707,7 @@ static void bend(int pt, float b)
     const float ratio = exp2f(2.0f * b / 12.0f);
     s_part[pt].bend = ratio;
     s_part[pt].ap.bend = b;
+    s_part[pt].kp.bend = b;
     for (int i = 0; i < SYNTH_VOICES; i++)
         if (!s_v[i].an && s_v[i].fm.active && s_v[i].part == pt) fm_voice_pitch(&s_v[i].fm, ratio);
 }
@@ -680,6 +716,7 @@ static void wheel(int pt, int v)                        /* the mod wheel */
 {
     fm_lfo_wheel_of(&s_part[pt].lfo, v);
     s_part[pt].ap.wheel = (float)v / 127.0f;
+    s_part[pt].kp.wheel = (float)v / 127.0f;
 }
 
 static void all_off(void)
@@ -837,6 +874,7 @@ static render_ctx_t s_ctx[2];                           /* [0] the audio task's,
 static struct {
     fm_lfo_t (*snap)[SUBS_MAX];                         /* each part's LFO for each 32 samples */
     an_ctrl_t (*actl)[SUBS_MAX];                        /* ... and what its analogue voices hear */
+    pk_ctrl_t (*pctl)[SUBS_MAX];                        /* ... and its strings voices */
     uint8_t filt[SYNTH_PARTS][FP_COUNT];                /* each part's filter settings, for this block */
     int subs, nb;
     uint8_t a[SYNTH_VOICES], b[SYNTH_VOICES];           /* the voices for the audio task, and for the helper */
@@ -856,10 +894,11 @@ static void render_voices(render_ctx_t *x, const uint8_t *list, int count)
         }
         const float *g = s_pan[v_note(v) & 127];        /* (placed by its key: the stereo spread) */
         const uint8_t *fp = s_job.filt[pt];
-        if (v->an) {                                    /* analogue: the voice alone, (filtered,) then placed */
+        if (v->an || v->pk) {                           /* analogue or strings: the voice alone, (filtered,) then placed */
             for (int sb = 0; sb < s_job.subs; sb++) {
                 memset(x->one, 0, sizeof(x->one));
-                if (!an_voice_render(&v->a, &s_job.actl[pt][sb], x->one)) break;
+                if (v->pk ? !pk_voice_render(&v->k, &s_job.pctl[pt][sb], x->one)
+                          : !an_voice_render(&v->a, &s_job.actl[pt][sb], x->one)) break;
                 if (fp[FP_TYPE] != FILT_OFF) filter_run(&v->filt, fp, x->one, FM_BLOCK);
                 float *m = x->m[pt] + sb * FM_BLOCK, *l = x->l[pt] + sb * FM_BLOCK, *r = x->r[pt] + sb * FM_BLOCK;
                 for (int i = 0; i < FM_BLOCK; i++) {
@@ -963,15 +1002,18 @@ void synth_render(float *L, float *R, int n)
      * rendered a whole block at a time, half of them on the other core (see render_voices). */
     static fm_lfo_t snap[SYNTH_PARTS][SUBS_MAX];
     static an_ctrl_t actl[SYNTH_PARTS][SUBS_MAX];
+    static pk_ctrl_t pctl[SYNTH_PARTS][SUBS_MAX];
     const float vsemi = vibrato_cents() / 100.0f, vspeed = vib_speed();
     for (int sb = 0; sb < subs; sb++)
         for (int pt = 0; pt < SYNTH_PARTS; pt++) {
             fm_lfo_block_of(&s_part[pt].lfo);
             snap[pt][sb] = s_part[pt].lfo;
             if (ANALOGUE(pt)) an_part_block(&s_part[pt].ap, AN_SOUND(pt), vsemi, vspeed, &actl[pt][sb]);
+            else if (STRINGS(pt)) pk_part_block(&s_part[pt].kp, vsemi, vspeed, &pctl[pt][sb]);
         }
     s_job.snap = snap;
     s_job.actl = actl;
+    s_job.pctl = pctl;
     s_job.subs = subs;
     memcpy(s_job.filt, s_filt, sizeof(s_filt));        /* (the same settings on both cores for the whole block) */
     int nb = 0, na = 0;
@@ -1015,7 +1057,7 @@ void synth_render(float *L, float *R, int n)
         static float dcx[3], dcy[3];
         bool dc = false;
         for (int pt = 0; pt < SYNTH_PARTS && !dc; pt++)
-            if (!ANALOGUE(pt))
+            if (!ANALOGUE(pt) && !STRINGS(pt))
                 for (int op = 1; op <= FM_OPS; op++) if ((SLOT(pt)[fm_op_wave(op)] & 7) % 4 >= 2) dc = true;
         if (dc || dcy[0] != 0.0f || dcy[1] != 0.0f || dcy[2] != 0.0f) {
             float *const dch[3] = { mono, left, right };

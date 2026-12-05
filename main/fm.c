@@ -14,6 +14,7 @@
  * The code is this project's own. */
 #include "fm.h"
 #include "analog.h"
+#include "pluck.h"
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
@@ -647,6 +648,7 @@ bool fm_voice_render(fm_voice_t *v, float *out) { return fm_voice_render_pan(v, 
 void fm_patch_name(const uint8_t *patch, char *out, int cap)
 {
     if (an_patch_is(patch)) { an_patch_name(patch, out, cap); return; }   /* an analogue sound's (analog.h): 16 characters */
+    if (pk_patch_is(patch)) { pk_patch_name(patch, out, cap); return; }   /* a strings sound's (pluck.h): likewise */
     int n = 0;
     for (int i = 0; i < FM_NAME_LEN && n < cap - 1; i++) {
         char c = (char)patch[FM_NAME + i];

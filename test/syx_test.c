@@ -7,6 +7,7 @@
 #include "syx.h"
 #include "bank.h"
 #include "analog.h"
+#include "pluck.h"
 #include "patches.h"
 #include "sd.h"
 #include <stdio.h>
@@ -135,15 +136,27 @@ int main(void)
     int n = bank_scan(msg, sizeof(msg));
     printf("scan: %s\n", msg);
     for (int i = 0; i < bank_count(); i++) printf("  %d  %-20s %s\n", i, bank_name(i), bank_path(i));
-    CHECK(n == 4 && bank_count() == 6);                          /* (two built in: FM and analogue) */
-    CHECK(!strcmp(bank_name(0), "Built-in") && !strcmp(bank_name(1), "Analogue"));
-    CHECK(!strcmp(bank_name(2), "brass") && !strcmp(bank_name(3), "ROM1A"));
-    CHECK(!strcmp(bank_name(4), "strings/Analog") && !strcmp(bank_name(5), "strings/broken"));
-    CHECK(bank_find("sienna/brass.SYX") == 2 && bank_find("ROM1A.syx") == 3 && bank_find("gone.syx") == -1 && bank_find("") == 0);
+    const int B = BANK_BUILT_IN;                                 /* (three built in: FM, analogue and strings) */
+    CHECK(n == 4 && bank_count() == B + 4);
+    CHECK(!strcmp(bank_name(0), "Built-in") && !strcmp(bank_name(1), "Analogue") && !strcmp(bank_name(BANK_STRINGS), "Strings"));
+    CHECK(!strcmp(bank_name(B), "brass") && !strcmp(bank_name(B + 1), "ROM1A"));
+    CHECK(!strcmp(bank_name(B + 2), "strings/Analog") && !strcmp(bank_name(B + 3), "strings/broken"));
+    CHECK(bank_find("sienna/brass.SYX") == B && bank_find("ROM1A.syx") == B + 1 && bank_find("gone.syx") == -1 && bank_find("") == 0);
     CHECK(bank_find(bank_path(BANK_ANALOGUE)) == BANK_ANALOGUE && bank_path(BANK_ANALOGUE)[0]);
+    CHECK(bank_find(bank_path(BANK_STRINGS)) == BANK_STRINGS && bank_path(BANK_STRINGS)[0]);
 
     static bank_t b;
     CHECK(bank_load(0, &b) && b.voices == patches_count());
+    CHECK(bank_load(BANK_STRINGS, &b) && b.voices == pk_factory_count());   /* the strings: all strings */
+    {
+        bool all = true;
+        for (int i = 0; i < b.voices; i++) all = all && pk_patch_is(b.voice[i]) && !an_patch_is(b.voice[i]);
+        char nm[20], msg[80];
+        fm_patch_name(b.voice[0], nm, sizeof(nm));
+        printf("strings bank: %d sounds, the first \"%s\"\n", b.voices, nm);
+        CHECK(all && !strcmp(nm, "Nylon Guitar"));
+        CHECK(!bank_save_voice("sienna/User.syx", 0, b.voice[0], msg, sizeof(msg)) && strstr(msg, "strings"));
+    }
     CHECK(bank_load(BANK_ANALOGUE, &b) && b.voices == 32);       /* Amber 16's sounds: analogue, named */
     {
         int an = 0;
@@ -158,12 +171,12 @@ int main(void)
         CHECK(!bank_save_voice(BANK_USER_PATH, 0, b.voice[0], m, sizeof m));   /* not into a DX7 bank */
         for (int k = 0; k < 32; k++) CHECK(!an_patch_is(V[k]));           /* and no DX7 voice looks like one */
     }
-    CHECK(bank_load(2, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)) && !b.problem[0]);
-    CHECK(bank_load(4, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)));
-    CHECK(!bank_load(5, &b) && b.voices == 0);
+    CHECK(bank_load(B, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)) && !b.problem[0]);
+    CHECK(bank_load(B + 2, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)));
+    CHECK(!bank_load(B + 3, &b) && b.voices == 0);
     printf("broken bank: %s\n", b.problem);
     remove(SD_ROOT "/ROM1A.syx");                                /* gone since the scan */
-    CHECK(!bank_load(3, &b));
+    CHECK(!bank_load(B + 1, &b));
     printf("missing bank: %s\n", b.problem);
     /* ---- folders of single voices: one bank per folder, 32 at a time, voices sorted by file */
     if (system("rm -rf " SD_ROOT " && mkdir -p " SD_ROOT "/sienna/Organ " SD_ROOT "/sienna/Piano")) printf("FAIL: folders\n");
@@ -189,9 +202,9 @@ int main(void)
     n = bank_scan(msg, sizeof(msg));
     printf("scan with folders: %s\n", msg);
     for (int i = 0; i < bank_count(); i++) printf("  %d  %-20s %s\n", i, bank_name(i), bank_path(i));
-    CHECK(bank_count() == 8);
+    CHECK(bank_count() == BANK_BUILT_IN + 6);
     int org = -1, full = -1, p1 = -1, p2 = -1, sv = -1, top = -1;
-    for (int i = 2; i < bank_count(); i++) {
+    for (int i = BANK_BUILT_IN; i < bank_count(); i++) {
         if (!strcmp(bank_name(i), "Organ")) org = i;
         if (!strcmp(bank_name(i), "Organ/Full bank")) full = i;
         if (!strcmp(bank_name(i), "Piano (1)")) p1 = i;
@@ -240,7 +253,7 @@ int main(void)
     }
 
     s_card = false;
-    CHECK(bank_scan(msg, sizeof(msg)) == 0 && bank_count() == 2);
+    CHECK(bank_scan(msg, sizeof(msg)) == 0 && bank_count() == BANK_BUILT_IN);
     printf("no card: %s\n", msg);
     if (system("rm -rf " SD_ROOT)) printf("(couldn't tidy up)\n");
 

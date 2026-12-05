@@ -40,6 +40,15 @@ unison, glide, level), with the KeyLab's knobs and faders as on Amber 16. Save p
 `sienna/User analogue.txt`, a backup file of Amber's kind. The sound controls work on
 them too, and the parts share the 16 voices whichever kind they play.
 
+**Strings sounds:** a third kind of sound for any part: strings made the Karplus-Strong way (a delay
+line a period long, fed back through a gentle low-pass, tuned exactly between samples). A string can
+be plucked (noise), picked (pulled into a triangle), struck (a hammer) or bowed (for as long as the key
+is held), at a place along it from the end to the middle, with its decay, damping and release, a
+second string a little out of tune or an octave up, and a body's resonances. The Strings bank, after
+Analogue, holds 21 sounds: guitars, a 12-string, harps, koto, banjo, mandolin, harpsichord, dulcimer,
+basses, pizzicato and bowed strings among them. The delay lines are in PSRAM. Brightness, Decay,
+Release, Vibrato, Detune and Velocity work on them; Attack sets how a bowed string speaks.
+
 **The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
 one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
 1/4 to 1/32 and a note length of its own, with latch. It runs at the loop's tempo, on the transport's
@@ -66,6 +75,7 @@ time: tap a step to put the drum there), and with Rec on the pads play into it.
 7. **The loop recorder and metronome.** *Done.*
 8. **The step sequencer.** *Done.*
 9. **Analogue sounds:** Amber 16's engine as a part's sound. *Done:* its voices, the Analogue bank, Amber's backup files and an editor page.
+10. **Strings sounds:** plucked, picked, struck and bowed strings as a part's sound. *Done:* the engine and the Strings bank. Next: an editor page.
 
 ## Hardware
 - **The board:** Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4 revision 3 or later, 32 MB flash,
@@ -100,36 +110,38 @@ algorithms, feedback) and writes `patches.wav`, a demo of the built-in sounds.
 
 ```
 cd test
-cc -O2 -I../main fm_test.c ../main/fm.c ../main/analog.c ../main/patches.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fm_test
+cc -O2 -I../main fm_test.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/patches.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fm_test
 ./fm_test
-cc -O2 -I../main synth_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o synth_test
+cc -O2 -I../main synth_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o synth_test
 ./synth_test
-cc -O2 -I../main fx_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fx_test
+cc -O2 -I../main fx_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fx_test
 ./fx_test
 cc -O2 -I../main looper_test.c ../main/looper.c -lm -o looper_test
 ./looper_test
 cc -O2 -I../main steps_test.c ../main/steps.c ../main/looper.c -lm -o steps_test
 ./steps_test
-cc -O2 -I../main parts_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o parts_test
+cc -O2 -I../main parts_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o parts_test
 ./parts_test
-cc -O2 -I../main reverb_test.c ../main/fx.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o reverb_test
+cc -O2 -I../main reverb_test.c ../main/fx.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o reverb_test
 ./reverb_test
-cc -O2 -I../main waves_test.c ../main/fm.c ../main/analog.c ../main/syx.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o waves_test
+cc -O2 -I../main waves_test.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/syx.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o waves_test
 ./waves_test
-cc -O2 -I../main filter_test.c ../main/filter.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/mixfx.c -lm -o filter_test
+cc -O2 -I../main filter_test.c ../main/filter.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/mixfx.c -lm -o filter_test
 ./filter_test
 cc -O2 -I../main mixfx_test.c ../main/mixfx.c -lm -o mixfx_test
 ./mixfx_test
-cc -O2 -I../main analog_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o analog_test
+cc -O2 -I../main analog_test.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o analog_test
 ./analog_test
-cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c ../main/analog.c -lm -o syx_test
+cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c ../main/analog.c ../main/pluck.c -lm -o syx_test
 ./syx_test
-cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_amber"' amber_test.c ../main/bank.c ../main/syx.c ../main/patches.c ../main/fm.c ../main/analog.c -lm -o amber_test
+cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_amber"' amber_test.c ../main/bank.c ../main/syx.c ../main/patches.c ../main/fm.c ../main/analog.c ../main/pluck.c -lm -o amber_test
 ./amber_test
-cc -O2 -I../main arp_test.c ../main/arp.c ../main/synth.c ../main/drums.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o arp_test
+cc -O2 -I../main arp_test.c ../main/arp.c ../main/synth.c ../main/drums.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o arp_test
 ./arp_test
-cc -O2 -I../main drums_test.c ../main/drums.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o drums_test
+cc -O2 -I../main drums_test.c ../main/drums.c ../main/synth.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o drums_test
 ./drums_test
+cc -O2 -I../main pluck_test.c ../main/pluck.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o pluck_test
+./pluck_test
 ```
 
 ## Licence
