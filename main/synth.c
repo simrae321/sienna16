@@ -11,6 +11,11 @@
 #include "fx.h"
 #include "looper.h"
 #include "steps.h"
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#endif
 
 #define QLEN 256                                        /* a power of two */
 
@@ -295,8 +300,12 @@ static float master_gain(int v)
     return x * x;                                       /* 127: 0 dB; 100: -4 dB; 64: -12 dB */
 }
 
+static void helper_create(void);
+
 void synth_init(float fs)
 {
+    static bool helper;                                 /* (once: the helper task lives on) */
+    if (!helper) { helper_create(); helper = true; }
     fm_init(fs);
     looper_init(fs);
     steps_init();
@@ -576,6 +585,78 @@ float synth_limiting(void)
     return g;
 }
 
+/* ------------------------------------------------------------ the voices on two cores
+ * The busiest work, the voices, is shared between the two cores: the audio task's (1) renders half of
+ * them while a helper task on core 0 renders the other half, each into its own mixes with its own
+ * working space, then the audio task adds them up. Each voice is only ever touched by one core in a
+ * block, and everything they read (the patches, the macros, the LFO snapshots) is fixed while they run.
+ * On the PC there's no helper: one thread renders both halves, through the same code. */
+#define SUBS_MAX (SYNTH_MAX_BLOCK / FM_BLOCK)
+typedef struct {
+    fm_scratch_t w;                                     /* the engine's working space */
+    unsigned used;                                      /* the parts with voices in m, l and r */
+    float m[SYNTH_PARTS][SYNTH_MAX_BLOCK], l[SYNTH_PARTS][SYNTH_MAX_BLOCK], r[SYNTH_PARTS][SYNTH_MAX_BLOCK];
+} render_ctx_t;
+static render_ctx_t s_ctx[2];                           /* [0] the audio task's, [1] the helper's */
+static struct {
+    fm_lfo_t (*snap)[SUBS_MAX];                         /* each part's LFO for each 32 samples */
+    int subs, nb;
+    uint8_t a[SYNTH_VOICES], b[SYNTH_VOICES];           /* the voices for the audio task, and for the helper */
+} s_job;
+
+static void render_voices(render_ctx_t *x, const uint8_t *list, int count)
+{
+    x->used = 0;
+    for (int k = 0; k < count; k++) {
+        voice_t *v = &s_v[list[k]];
+        const int pt = v->part;
+        if (!(x->used & (1u << pt))) {
+            x->used |= 1u << pt;
+            memset(x->m[pt], 0, sizeof(x->m[pt]));
+            memset(x->l[pt], 0, sizeof(x->l[pt]));
+            memset(x->r[pt], 0, sizeof(x->r[pt]));
+        }
+        const float *g = s_pan[v->fm.note & 127];       /* (placed by its key: the stereo spread) */
+        for (int sb = 0; sb < s_job.subs; sb++) {
+            v->fm.lfo = &s_job.snap[pt][sb];            /* its part's LFO as it was for these 32 samples */
+            fm_voice_render_with(&v->fm, &x->w, x->m[pt] + sb * FM_BLOCK, x->l[pt] + sb * FM_BLOCK,
+                                 x->r[pt] + sb * FM_BLOCK, g[0], g[1]);
+        }
+        v->fm.lfo = &s_part[pt].lfo;                    /* (back to the live one: a new note may restart it) */
+    }
+}
+
+#ifdef ESP_PLATFORM
+static SemaphoreHandle_t s_go, s_done;
+static void helper_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xSemaphoreTake(s_go, portMAX_DELAY);
+        render_voices(&s_ctx[1], s_job.b, s_job.nb);
+        xSemaphoreGive(s_done);
+    }
+}
+static void helper_create(void)
+{
+    static StaticSemaphore_t go, done;
+    s_go = xSemaphoreCreateBinaryStatic(&go);
+    s_done = xSemaphoreCreateBinaryStatic(&done);
+    /* core 0, above the screen and USB: it must finish its half within the audio block. Its stack is
+     * static (not from the heap after the effects have taken their share), so the internal RAM left at
+     * the end stays in one piece. */
+    static StackType_t stack[3072 / sizeof(StackType_t)];
+    static StaticTask_t tcb;
+    if (!xTaskCreateStaticPinnedToCore(helper_task, "voices", sizeof(stack), NULL, 21, stack, &tcb, 0)) s_go = NULL;
+}
+static bool helper_start(void) { if (!s_go) return false; xSemaphoreGive(s_go); return true; }
+static void helper_wait(void) { xSemaphoreTake(s_done, portMAX_DELAY); }
+#else
+static void helper_create(void) {}
+static bool helper_start(void) { render_voices(&s_ctx[1], s_job.b, s_job.nb); return true; }   /* (the same work, in turn) */
+static void helper_wait(void) {}
+#endif
+
 void synth_render(float *L, float *R, int n)
 {
     for (int pt = 0; pt < SYNTH_PARTS; pt++)
@@ -605,34 +686,46 @@ void synth_render(float *L, float *R, int n)
     s_gain_to = master_gain(s_master);
     int active = 0;
     static float mono[FM_BLOCK], left[FM_BLOCK], right[FM_BLOCK], ds[FM_BLOCK], rs[FM_BLOCK];
-    static float pm[SYNTH_PARTS][FM_BLOCK], pl[SYNTH_PARTS][FM_BLOCK], pr[SYNTH_PARTS][FM_BLOCK];   /* (static: the audio task's stack is small) */
-    for (int k = 0; k + FM_BLOCK <= n; k += FM_BLOCK) {
+    if (n > SYNTH_MAX_BLOCK) n = SYNTH_MAX_BLOCK;
+    const int subs = n / FM_BLOCK;
+
+    /* Each part's LFO for each 32 samples of this block, worked out first, so the voices can then be
+     * rendered a whole block at a time, half of them on the other core (see render_voices). */
+    static fm_lfo_t snap[SYNTH_PARTS][SUBS_MAX];
+    for (int sb = 0; sb < subs; sb++)
+        for (int pt = 0; pt < SYNTH_PARTS; pt++) { fm_lfo_block_of(&s_part[pt].lfo); snap[pt][sb] = s_part[pt].lfo; }
+    s_job.snap = snap;
+    s_job.subs = subs;
+    int nb = 0, na = 0;
+    for (int i = 0; i < SYNTH_VOICES; i++)              /* the sounding voices, shared out alternately */
+        if (s_v[i].fm.active) { if ((na + nb) & 1) s_job.b[nb++] = (uint8_t)i; else s_job.a[na++] = (uint8_t)i; }
+    s_job.nb = nb;
+    const bool helped = nb > 0 && helper_start();       /* the other core takes the b list ... */
+    if (!helped) {                                      /* ... or there's no other core (the PC): this one does both */
+        for (int k = 0; k < nb; k++) s_job.a[na++] = s_job.b[k];
+        s_job.nb = 0;
+        s_ctx[1].used = 0;
+    }
+    render_voices(&s_ctx[0], s_job.a, na);
+    if (helped) helper_wait();
+
+    for (int k = 0, sb = 0; k + FM_BLOCK <= n; k += FM_BLOCK, sb++) {
         memset(mono, 0, sizeof(mono));
         memset(left, 0, sizeof(left));
         memset(right, 0, sizeof(right));
-        for (int pt = 0; pt < SYNTH_PARTS; pt++) fm_lfo_block_of(&s_part[pt].lfo);
-        unsigned used = 0;                              /* each part's voices into its own mix ... */
-        for (int i = 0; i < SYNTH_VOICES; i++) {
-            if (!s_v[i].fm.active) continue;
-            const int pt = s_v[i].part;
-            if (!(used & (1u << pt))) {
-                used |= 1u << pt;
-                memset(pm[pt], 0, sizeof(pm[pt]));
-                memset(pl[pt], 0, sizeof(pl[pt]));
-                memset(pr[pt], 0, sizeof(pr[pt]));
-            }
-            const float *g = s_pan[s_v[i].fm.note & 127];   /* (placed by its key: the stereo spread) */
-            fm_voice_render_pan(&s_v[i].fm, pm[pt], pl[pt], pr[pt], g[0], g[1]);
-        }
-        for (int pt = 0; pt < SYNTH_PARTS; pt++) {      /* ... then mixed at the part's level (gliding across the block) */
+        for (int pt = 0; pt < SYNTH_PARTS; pt++) {      /* each part's voices (from both cores), at the part's level (gliding across) */
             const float g0 = s_pg_now[pt], dg = (s_pg[pt] - g0) / FM_BLOCK;
             s_pg_now[pt] = s_pg[pt];
-            if (!(used & (1u << pt))) continue;
-            for (int i = 0; i < FM_BLOCK; i++) {
-                const float g = g0 + dg * (float)i;
-                mono[i] += pm[pt][i] * g;
-                left[i] += pl[pt][i] * g;
-                right[i] += pr[pt][i] * g;
+            for (int c = 0; c < 2; c++) {
+                const render_ctx_t *x = &s_ctx[c];
+                if (!(x->used & (1u << pt))) continue;
+                const float *cm = x->m[pt] + sb * FM_BLOCK, *cl = x->l[pt] + sb * FM_BLOCK, *cr = x->r[pt] + sb * FM_BLOCK;
+                for (int i = 0; i < FM_BLOCK; i++) {
+                    const float g = g0 + dg * (float)i;
+                    mono[i] += cm[i] * g;
+                    left[i] += cl[i] * g;
+                    right[i] += cr[i] * g;
+                }
             }
         }
         /* the volume, then what goes to the delay and the reverb (their sends glide across the block) */

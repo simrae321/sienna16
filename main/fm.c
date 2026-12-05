@@ -515,6 +515,13 @@ static void FM_HOT op_block(fm_op_t *o, const int32_t *in, int32_t *out, int32_t
 
 bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict left, float *restrict right, float gl, float gr)
 {
+    static fm_scratch_t w;                      /* static, off the audio task's small stack */
+    return fm_voice_render_with(v, &w, out, left, right, gl, gr);
+}
+
+bool fm_voice_render_with(fm_voice_t *v, fm_scratch_t *w, float *restrict out, float *restrict left,
+                          float *restrict right, float gl, float gr)
+{
     if (!v->active) return false;
     const uint8_t *patch = v->patch;
     const alg_t *a = &s_alg[patch[FM_ALG] & 31];
@@ -554,8 +561,8 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
         if ((a->carriers & (1u << k)) && (o->env.stage < 4 || g1[k] > 0)) sounding = true;
     }
 
-    static int32_t buf[FM_OPS][FM_BLOCK];       /* static, off the audio task's small stack (one task renders) */
-    static int32_t in[FM_BLOCK];
+    int32_t (*const buf)[FM_BLOCK] = w->buf;    /* the caller's working space */
+    int32_t *const in = w->in;
     const int fo = a->fb_op - 1, fs = a->fb_src - 1;
     int done_to = FM_OPS;                       /* operators below this are still to do */
     if (fo != fs) {
@@ -586,7 +593,7 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
         if (m) {
             if (!(m & (m - 1))) src = buf[__builtin_ctz(m)];   /* one modulator: its output as it is */
             else {
-                memset(in, 0, sizeof(in));
+                memset(in, 0, sizeof(w->in));
                 for (int j = k + 1; j < FM_OPS; j++)
                     if (m & (1u << j)) for (int i = 0; i < FM_BLOCK; i++) in[i] += buf[j][i];
                 src = in;
@@ -613,8 +620,8 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
     }
 
     /* the carriers, mixed: 2^24 to a cycle of amplitude, so one at full level is 2 << 24 */
-    static int32_t mix[FM_BLOCK];
-    memset(mix, 0, sizeof(mix));
+    int32_t *const mix = w->mix;
+    memset(mix, 0, sizeof(w->mix));
     for (int k = 0; k < FM_OPS; k++)
         if ((a->carriers & (1u << k)) && (g0[k] || g1[k]))
             for (int i = 0; i < FM_BLOCK; i++) mix[i] += buf[k][i];
