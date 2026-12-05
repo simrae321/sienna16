@@ -55,6 +55,9 @@ void synth_set_master(int v);                           /* 0..127; any task */
 int synth_master(void);
 void synth_render(float *left, float *right, int frames);   /* frames: a multiple of FM_BLOCK */
 int synth_active_voices(void);                          /* sounding now, for the screen */
+/* how busy the voices' helper keeps the other core (core 0): its share of each block's time,
+ * smoothed, and the highest since the last call (0 on the PC, where there's no other core) */
+void synth_core0_load(float *avg, float *peak);
 /* The settings (step 5), each 0..127, the same for every patch: the macros and the effects. Set from
  * any task (the screen, or the KeyLab's knobs 1-9 through synth_midi); the audio task takes them up
  * at its next block. synth_settings_changed() goes up whenever one changes, so the screen can follow

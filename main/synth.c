@@ -516,7 +516,16 @@ static void take_edits(void)
 
 void synth_set_master(int v) { s_master = v < 0 ? 0 : v > 127 ? 127 : v; }
 int synth_master(void) { return s_master; }
+/* how busy the helper keeps core 0: its time on each block against the block's length, smoothed,
+ * and the highest since the screen last asked (synth_core0_load) */
+static volatile uint32_t s_help_us;                     /* the last block's work, in microseconds */
+static float s_c0_avg, s_c0_peak;
 int synth_active_voices(void) { return s_active; }
+void synth_core0_load(float *avg, float *peak)
+{
+    if (avg) *avg = s_c0_avg;
+    if (peak) { *peak = s_c0_peak; s_c0_peak = 0.0f; }  /* (from now on: a fresh highest) */
+}
 
 static void take_patch(int pt)
 {
@@ -932,13 +941,16 @@ static void render_voices(render_ctx_t *x, const uint8_t *list, int count)
 }
 
 #ifdef ESP_PLATFORM
+#include "esp_timer.h"
 static SemaphoreHandle_t s_go, s_done;
 static void helper_task(void *arg)
 {
     (void)arg;
     for (;;) {
         xSemaphoreTake(s_go, portMAX_DELAY);
+        const int64_t t0 = esp_timer_get_time();
         render_voices(&s_ctx[1], s_job.b, s_job.nb);
+        s_help_us = (uint32_t)(esp_timer_get_time() - t0);
         xSemaphoreGive(s_done);
     }
 }
@@ -1028,6 +1040,12 @@ void synth_render(float *L, float *R, int n)
     }
     render_voices(&s_ctx[0], s_job.a, na);
     if (helped) helper_wait();
+    {                                                   /* core 0's share of this block */
+        const float x = helped ? (float)s_help_us / (1e6f * (float)n / s_rate) : 0.0f;
+        s_help_us = 0;
+        s_c0_avg += 0.01f * (x - s_c0_avg);
+        if (x > s_c0_peak) s_c0_peak = x;
+    }
 
     for (int k = 0, sb = 0; k + FM_BLOCK <= n; k += FM_BLOCK, sb++) {
         memset(mono, 0, sizeof(mono));
