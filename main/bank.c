@@ -29,13 +29,16 @@
 #define FOLDER_MAX 1024                         /* single voices read from one folder */
 
 /* A bank is either a .syx file holding a bank, or the single-voice .syx files in one folder, 32 at a
- * time: a folder of more than 32 makes "Organ (1)", "Organ (2)" and so on. */
+ * time: a folder of more than 32 makes "Organ (1)", "Organ (2)" and so on; or Amber 16's backup of
+ * its analogue sounds (a text file, analog.h), 32 at a time likewise. */
 typedef struct {
-    char path[PATH_LEN];                        /* a file, "sienna/brass/ROM2A.syx"; or a folder and part, "sienna/Organ" + "/\*0" */
+    char path[PATH_LEN];                        /* a file, "sienna/brass/ROM2A.syx"; or a folder and part, "sienna/Organ" + "/\*0";
+                                                   or a backup and part, "synth/patches.txt" + "#0" */
     char name[64];                              /* shown: "brass/ROM2A", or "Organ" */
-    bool folder;
-    uint8_t part;                               /* a folder's: voices from part * 32 */
+    bool folder, amber;
+    uint8_t part;                               /* a folder's or backup's: voices from part * 32 */
 } entry_t;
+_Static_assert(FM_VOICE_SIZE == 161, "analog.h's backup reader writes 161-byte patches");
 
 static entry_t *s_files;
 static int s_n;
@@ -53,7 +56,7 @@ static void add(const char *dir, const char *file)
 {
     if (s_n >= BANK_MAX_FILES) return;
     entry_t *e = &s_files[s_n];
-    e->folder = false;
+    e->folder = e->amber = false;
     e->part = 0;
     int l = snprintf(e->path, PATH_LEN, "%s%s%s", dir, dir[0] ? "/" : "", file);
     if (l <= 0 || l >= PATH_LEN) return;        /* too long a path: leave it out */
@@ -71,6 +74,42 @@ static bool is_single(const char *dir, const char *file)
     return stat(full, &st) == 0 && st.st_size < VOICE_FILE_MAX;
 }
 
+static bool is_txt(const char *n)
+{
+    size_t l = strlen(n);
+    return n[0] != '.' && l > 4 && !strcasecmp(n + l - 4, ".txt");
+}
+
+/* Amber 16's backup at path (from the top of the card), if that's what it is: banks of 32, named
+ * shown ("Amber 16"), or after the file */
+static void add_amber(const char *path, const char *shown)
+{
+    char full[PATH_LEN + 16];
+    snprintf(full, sizeof(full), "%s/%s", SD_ROOT, path);
+    FILE *f = fopen(full, "r");
+    if (!f) return;
+    int got;
+    const int n = an_backup_is(f) ? an_backup_read(f, 0, 0, NULL, &got) : 0;
+    fclose(f);
+    char name[64];
+    if (shown) snprintf(name, sizeof(name), "%s", shown);
+    else {
+        const char *b = !strncmp(path, "sienna/", 7) ? path + 7 : path;
+        snprintf(name, sizeof(name), "%.*s", (int)(strlen(b) - 4), b);
+    }
+    const int parts = (n + SYX_BANK_VOICES - 1) / SYX_BANK_VOICES;
+    for (int p = 0; p < parts && p < 8 && s_n < BANK_MAX_FILES; p++) {
+        entry_t *e = &s_files[s_n];
+        if (snprintf(e->path, PATH_LEN, "%s#%d", path, p) >= PATH_LEN) return;
+        if (parts > 1) snprintf(e->name, sizeof(e->name), "%.56s (%c)", name, (char)('1' + p));   /* (8 at most) */
+        else snprintf(e->name, sizeof(e->name), "%s", name);
+        e->folder = false;
+        e->amber = true;
+        e->part = (uint8_t)p;
+        s_n++;
+    }
+}
+
 /* a folder's single voices, as banks of 32: named after the folder */
 static void add_folder(const char *dir, int voices)
 {
@@ -83,6 +122,7 @@ static void add_folder(const char *dir, int voices)
         if (parts > 1) snprintf(e->name, sizeof(e->name), "%s (%d)", base, p + 1);
         else snprintf(e->name, sizeof(e->name), "%s", base);
         e->folder = true;
+        e->amber = false;
         e->part = (uint8_t)p;
         s_n++;
     }
@@ -107,6 +147,9 @@ static void scan_dir(const char *dir, bool deeper)
         } else if (is_syx(e->d_name)) {
             if (is_single(dir, e->d_name)) singles++;
             else add(dir, e->d_name);
+        } else if (dir[0] && is_txt(e->d_name)) {   /* (in /sienna and its folders) an Amber 16 backup? */
+            char path[PATH_LEN];
+            if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) < PATH_LEN) add_amber(path, NULL);
         }
     }
     closedir(d);
@@ -142,6 +185,7 @@ int bank_scan(char *msg, int cap)
     if (!mount(msg, cap)) return 0;
     scan_dir("", false);
     scan_dir("sienna", true);
+    add_amber("synth/patches.txt", "Amber 16");    /* Amber 16's own backup, where it makes it (its card in this board) */
     qsort(s_files, (size_t)s_n, sizeof(entry_t), by_name);
     snprintf(msg, (size_t)cap, "%d bank%s", s_n, s_n == 1 ? "" : "s");
     return s_n;
@@ -226,6 +270,35 @@ static bool load_folder(const entry_t *en, bank_t *b)
     return true;
 }
 
+/* Amber 16's backup, part p: its patches from p * 32 */
+static bool read_amber(const entry_t *en, bank_t *b)
+{
+    char full[PATH_LEN * 2 + 16];
+    snprintf(full, sizeof(full), "%s/%.*s", SD_ROOT, (int)(strrchr(en->path, '#') - en->path), en->path);
+    FILE *f = fopen(full, "r");
+    if (!f) return false;
+    int got = 0;
+    an_backup_read(f, en->part * SYX_BANK_VOICES, SYX_BANK_VOICES, b->voice, &got);
+    fclose(f);
+    b->voices = got;
+    return true;
+}
+static bool load_amber(const entry_t *en, bank_t *b)
+{
+    char msg[48];
+    bool ok = mount(msg, sizeof(msg)) && read_amber(en, b);
+    if (!ok) {                                  /* once more, with the card mounted afresh */
+        unmount();
+        ok = mount(msg, sizeof(msg)) && read_amber(en, b);
+    }
+    if (!ok) { snprintf(b->problem, sizeof(b->problem), "Couldn't read the file"); return false; }
+    b->info.kind = SYX_BANK;
+    b->info.voices = b->voices;
+    b->info.checksum_ok = true;
+    if (!b->voices) { snprintf(b->problem, sizeof(b->problem), "No patches in it"); return false; }
+    return true;
+}
+
 bool bank_load(int i, bank_t *b)
 {
     memset(b, 0, sizeof(*b));
@@ -249,6 +322,7 @@ bool bank_load(int i, bank_t *b)
     }
     const entry_t *en = &s_files[i - BUILT_IN];
     if (en->folder) return load_folder(en, b);
+    if (en->amber) return load_amber(en, b);
     const char *path = en->path;
     char msg[48];
     long n = mount(msg, sizeof(msg)) ? read_file(path) : -1;

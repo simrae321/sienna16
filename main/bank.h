@@ -11,7 +11,10 @@
  *   - the .syx files of single voices in a folder make one bank together, named after the folder
  *     ("Organ"), their voices sorted by file name; 32 to a bank, so a folder of more makes
  *     "Organ (1)", "Organ (2)" and so on. Single voices directly in /sienna are "Single voices", and
- *     at the top of the card, "Card".
+ *     at the top of the card, "Card";
+ *   - Amber 16's backup of its analogue sounds (analog.h): synth/patches.txt, where Amber 16 makes it
+ *     (so Amber's card works here), named "Amber 16"; and any such .txt file in /sienna or its
+ *     folders, named after the file. 32 patches to a bank, like a folder.
  *
  * The card stays mounted once a scan has found it, so moving between banks is quick. If a read
  * fails (the card taken out and put back, say), the card is mounted again and the read tried once
