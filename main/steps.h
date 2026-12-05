@@ -11,7 +11,7 @@
  * loops always line up. While it's switched on, the pattern plays whenever the transport runs, from its
  * start. The keyboard comes through steps_input() first:
  *   - recording: each key pressed is written into the step at the cursor (or, while it plays, the
- *     nearest step), and the cursor moves on; the key sounds as usual;
+ *     nearest step), and the cursor moves on; the key sounds with the Steps part's sound;
  *   - transpose: while it plays, a key moves the pattern (C4 = as written) and isn't played itself.
  * Each pattern also has a drum part (from Amber 16's step 34): for each step, which of the kit's drums
  * (drums.h) play there and which of those are accented. It plays with the notes, at the same length and

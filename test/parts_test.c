@@ -97,6 +97,31 @@ int main(void)
     synth_set(SET_LVL_DRUMS, 100);
     looper_play_stop(); run(800);
 
+    /* recording steps: the keyboard plays the Steps part (stopped or playing), and Keys again after */
+    steps_enable(false);
+    const pattern_t kept = *steps_pattern(steps_selected());
+    sounds(0, 0, 1);
+    steps_record(true); run(1);
+    CHECK(synth_live_part() == SYNTH_STEPS);
+    on(62, 100); CHECK(run(40) > 0.01f); off(62); run(400);
+    sounds(1, 1, 0);
+    on(62, 100); CHECK(run(40) < 1e-4f); off(62); run(400);
+    on(65, 100); run(5);                        /* held as Rec goes off: it ends on Steps, and the next key plays Keys */
+    steps_record(false); run(1);
+    CHECK(synth_live_part() == SYNTH_KEYS);
+    off(65); run(400);
+    sounds(0, 0, 1);
+    CHECK(run(40) < 1e-4f);
+    on(60, 100); CHECK(run(40) < 1e-4f); off(60); run(400);
+    steps_record(true); run(1);                 /* the loop recording comes first */
+    looper_record(); run(2);
+    CHECK(synth_live_part() == SYNTH_LOOP);
+    looper_record(); run(2);                    /* (counting in: Record again stops it) */
+    CHECK(synth_live_part() == SYNTH_STEPS);
+    steps_record(false); run(1);
+    *steps_pattern(steps_selected()) = kept;    /* (what Rec put in: out again) */
+    steps_set_cursor(0);
+
     /* a key held across a change of part goes off on the part it started on */
     sounds(1, 1, 1);
     steps_enable(false);
