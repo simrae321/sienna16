@@ -639,6 +639,26 @@ void synth_render(float *L, float *R, int n)
         const float d0 = s_dsend_now, dd = (s_dsend - d0) / FM_BLOCK, r0 = s_rsend_now, dr = (s_rsend - r0) / FM_BLOCK;
         s_dsend_now = s_dsend;
         s_rsend_now = s_rsend;
+        /* No DC: the half waves (3, 4, 7 and 8) have some, so while a part's sound uses one, and until
+         * what it left has gone, a 5 Hz high-pass. Otherwise nothing at all: the DX7's sounds as they are. */
+        static float dcx[3], dcy[3];
+        bool dc = false;
+        for (int pt = 0; pt < SYNTH_PARTS && !dc; pt++)
+            for (int op = 1; op <= FM_OPS; op++) if ((SLOT(pt)[fm_op_wave(op)] & 7) % 4 >= 2) dc = true;
+        if (dc || dcy[0] != 0.0f || dcy[1] != 0.0f || dcy[2] != 0.0f) {
+            float *const dch[3] = { mono, left, right };
+            for (int c = 0; c < 3; c++) {
+                for (int i = 0; i < FM_BLOCK; i++) {
+                    const float x = dch[c][i];
+                    dcy[c] = x - dcx[c] + 0.99935f * dcy[c];
+                    dcx[c] = x;
+                    dch[c][i] = dcy[c];
+                }
+                /* no longer needed and all but settled (what's left is below -140 dB): off, without a step */
+                if (!dc && fabsf(dcy[c] - dcx[c]) < 1e-7f) dcx[c] = dcy[c] = 0.0f;
+                if (fabsf(dcy[c]) < 1e-20f && fabsf(dcx[c]) < 1e-20f) dcx[c] = dcy[c] = 0.0f;   /* (no denormals) */
+            }
+        }
         for (int i = 0; i < FM_BLOCK; i++) {
             s_gain += (s_gain_to - s_gain) * 0.002f;    /* about 10 ms */
             mono[i] *= s_gain;

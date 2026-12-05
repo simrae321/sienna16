@@ -31,7 +31,7 @@ static lv_obj_t *s_overlay;                     /* the rename or save dialog, ov
 enum { T_OPERATOR, T_PITCH, T_LFO, T_VOICE };
 
 /* ------------------------------------------------------------ values */
-enum { K_NUM, K_MODE, K_COARSE, K_FINE, K_DETUNE, K_CURVE, K_BP, K_TRNSP, K_TOGGLE, K_WAVE, K_LFOSPEED };
+enum { K_NUM, K_MODE, K_COARSE, K_FINE, K_DETUNE, K_CURVE, K_BP, K_TRNSP, K_TOGGLE, K_WAVE, K_LFOSPEED, K_OPWAVE };
 
 typedef struct {
     const char *label;
@@ -45,7 +45,11 @@ typedef struct {
 static struct { const prm_t *p; lv_obj_t *ctl, *val; } s_tile[TILES_MAX];
 static int s_ntiles;
 
-static int prm_off(const prm_t *p) { return p->op ? fm_op_offset(s_op, p->off) : p->off; }
+static int prm_off(const prm_t *p)
+{
+    if (p->kind == K_OPWAVE) return fm_op_wave(s_op);  /* (after the DX7's bytes, not among the operator's) */
+    return p->op ? fm_op_offset(s_op, p->off) : p->off;
+}
 
 static void note_name(int n, char *b, size_t cap)
 {
@@ -88,6 +92,12 @@ static void val_text(const prm_t *p, int v, char *b, size_t cap)
     case K_TOGGLE: snprintf(b, cap, "%s", v ? "On" : "Off"); break;
     case K_WAVE: snprintf(b, cap, "%s", waves[v > 5 ? 0 : v]); break;
     case K_LFOSPEED: snprintf(b, cap, "%.2f Hz", (double)fm_lfo_hz(v)); break;
+    case K_OPWAVE: {
+        static const char *const ow[FM_WAVE_TYPES] = { "1 Sine", "2 Peaked", "3 Half", "4 Half peaked",
+                                                       "5 Double", "6 Dbl peaked", "7 Dbl half", "8 Dbl half pk" };
+        snprintf(b, cap, "%s", ow[v & 7]);
+        break;
+    }
     default: snprintf(b, cap, "%d", v); break;
     }
 }
@@ -420,7 +430,8 @@ static void draw_diagram(void)
 }
 
 /* ------------------------------------------------------------ the tabs */
-static const prm_t P_MODE = { "Frequency", FM_OP_MODE, true, 1, K_MODE };
+static const prm_t P_WAVE = { "Wave", 0, true, FM_WAVE_TYPES - 1, K_OPWAVE };
+static const prm_t P_MODE = { "Freq", FM_OP_MODE, true, 1, K_MODE };
 static const prm_t P_COARSE = { "Coarse", FM_OP_FC, true, 31, K_COARSE };
 static const prm_t P_FINE = { "Fine", FM_OP_FF, true, 99, K_FINE };
 static const prm_t P_DET = { "Detune", FM_OP_DET, true, 14, K_DETUNE };
@@ -536,10 +547,11 @@ static void build_tab(void)
             if (op == s_op) lv_obj_set_style_bg_color(b, lv_color_hex(C_ACCENT), 0);
         }
         show_head();
-        tile(s_content, &P_MODE, 0, 44, tw4);
-        tile(s_content, &P_COARSE, tw4 + 8, 44, tw4);
-        tile(s_content, &P_FINE, 2 * (tw4 + 8), 44, tw4);
-        tile(s_content, &P_DET, 3 * (tw4 + 8), 44, tw4);
+        tile(s_content, &P_WAVE, 0, 44, tw5);
+        tile(s_content, &P_MODE, tw5 + 8, 44, tw5);
+        tile(s_content, &P_COARSE, 2 * (tw5 + 8), 44, tw5);
+        tile(s_content, &P_FINE, 3 * (tw5 + 8), 44, tw5);
+        tile(s_content, &P_DET, 4 * (tw5 + 8), 44, tw5);
         tile(s_content, &P_OL, 0, 114, tw4);
         tile(s_content, &P_KVS, tw4 + 8, 114, tw4);
         tile(s_content, &P_AMS, 2 * (tw4 + 8), 114, tw4);

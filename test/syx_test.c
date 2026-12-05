@@ -91,14 +91,14 @@ int main(void)
     CHECK(syx_parse(junk, sizeof(junk), W, SYX_BANK_VOICES).kind == SYX_BAD);
 
     /* a single voice (unpacked, with its own header) */
-    uint8_t one[6 + FM_VOICE_SIZE + 2] = { 0xF0, 0x43, 0x00, 0x00, 0x01, 0x1B };
-    memcpy(one + 6, V[2], FM_VOICE_SIZE);
+    uint8_t one[6 + FM_DX7_SIZE + 2] = { 0xF0, 0x43, 0x00, 0x00, 0x01, 0x1B };   /* (the DX7's 155 bytes) */
+    memcpy(one + 6, V[2], FM_DX7_SIZE);
     unsigned s = 0;
-    for (int i = 0; i < FM_VOICE_SIZE; i++) s += one[6 + i];
-    one[6 + FM_VOICE_SIZE] = (uint8_t)((128 - (s & 0x7F)) & 0x7F);
-    one[7 + FM_VOICE_SIZE] = 0xF7;
+    for (int i = 0; i < FM_DX7_SIZE; i++) s += one[6 + i];
+    one[6 + FM_DX7_SIZE] = (uint8_t)((128 - (s & 0x7F)) & 0x7F);
+    one[7 + FM_DX7_SIZE] = 0xF7;
     r = syx_parse(one, sizeof(one), W, SYX_BANK_VOICES);
-    CHECK(r.kind == SYX_VOICE && r.voices == 1 && r.checksum_ok && !memcmp(W[0], V[2], FM_VOICE_SIZE));
+    CHECK(r.kind == SYX_VOICE && r.voices == 1 && r.checksum_ok && !memcmp(W[0], V[2], FM_DX7_SIZE));
 
     /* ---- every bit set: values kept in range, and the engine plays them safely */
     static uint8_t ff[SYX_BANK_FILE];
@@ -155,14 +155,14 @@ int main(void)
         char p[256];
         static const char *org[3] = { "E.ORGAN 2A", "E.ORGAN 1A", "e.organ 1B" };    /* sorted: 1A, 1B, 2A */
         for (int k = 0; k < 3; k++) {
-            memcpy(one + 6, V[k], FM_VOICE_SIZE);
+            memcpy(one + 6, V[k], FM_DX7_SIZE);
             snprintf(p, sizeof p, SD_ROOT "/sienna/Organ/%s.syx", org[k]);
             write_file(p, one, sizeof(one));
         }
         write_file(SD_ROOT "/sienna/Organ/Full bank.syx", file, SYX_BANK_FILE);   /* a bank there too */
         write_file(SD_ROOT "/sienna/Organ/bad.syx", junk, 100);                    /* small, but not a voice */
         for (int k = 0; k < 40; k++) {                                              /* more than 32 */
-            memcpy(one + 6, V[k % 32], FM_VOICE_SIZE);
+            memcpy(one + 6, V[k % 32], FM_DX7_SIZE);
             snprintf(p, sizeof p, SD_ROOT "/sienna/Piano/P%02d.syx", k);
             write_file(p, one, sizeof(one));
         }
@@ -185,12 +185,12 @@ int main(void)
     }
     CHECK(org > 0 && full > 0 && p1 > 0 && p2 > 0 && sv > 0 && top > 0);
     CHECK(bank_load(org, &b) && b.voices == 3);
-    CHECK(!memcmp(b.voice[0], V[1], FM_VOICE_SIZE) && !memcmp(b.voice[1], V[2], FM_VOICE_SIZE) && !memcmp(b.voice[2], V[0], FM_VOICE_SIZE));
+    CHECK(!memcmp(b.voice[0], V[1], FM_DX7_SIZE) && !memcmp(b.voice[1], V[2], FM_DX7_SIZE) && !memcmp(b.voice[2], V[0], FM_DX7_SIZE));
     printf("Organ: %d voices, \"%s\"\n", b.voices, b.problem);
     CHECK(strstr(b.problem, "1 file") != NULL);                                     /* bad.syx */
     CHECK(bank_load(full, &b) && b.voices == 32);
-    CHECK(bank_load(p1, &b) && b.voices == 32 && !memcmp(b.voice[0], V[0], FM_VOICE_SIZE));
-    CHECK(bank_load(p2, &b) && b.voices == 8 && !memcmp(b.voice[0], V[0], FM_VOICE_SIZE));   /* P32 is V[0] */
+    CHECK(bank_load(p1, &b) && b.voices == 32 && !memcmp(b.voice[0], V[0], FM_DX7_SIZE));
+    CHECK(bank_load(p2, &b) && b.voices == 8 && !memcmp(b.voice[0], V[0], FM_DX7_SIZE));   /* P32 is V[0] */
     CHECK(bank_load(sv, &b) && b.voices == 1);
     CHECK(bank_load(top, &b) && b.voices == 1);
     CHECK(bank_find("sienna/Piano/*1") == p2 && bank_find("sienna/Organ/*0") == org);

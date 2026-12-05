@@ -42,10 +42,11 @@ typedef struct {
 /* Read a file's bytes into up to max voices (FM_VOICE_SIZE bytes each). */
 syx_result_t syx_parse(const uint8_t *data, size_t len, uint8_t (*voices)[FM_VOICE_SIZE], int max);
 
-/* One packed voice (128 bytes, as in a bank) to the engine's 155 bytes, and back. */
+/* One packed voice (128 bytes, as in a bank) to the engine's voice (FM_VOICE_SIZE bytes), and back. The
+ * operators' waves (fm.h) ride in the packed voice's spare bits, marked, so other banks read as sines. */
 void syx_unpack(const uint8_t *packed, uint8_t *voice);
 void syx_pack(const uint8_t *voice, uint8_t *packed);
-/* Keep each of a voice's 155 values within its range (and the name printable). */
+/* Keep each of a voice's values within its range (and the name printable). */
 void syx_sanitise(uint8_t *voice);
 /* A whole 4104-byte bank file from 32 voices (for the tests, and for saving later). */
 void syx_make_bank(const uint8_t (*voices)[FM_VOICE_SIZE], uint8_t *out);

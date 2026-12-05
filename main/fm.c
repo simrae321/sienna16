@@ -46,6 +46,29 @@ static inline int32_t FM_HOT osc(uint32_t phase, int32_t mod, int32_t gain)
     return (int32_t)(((int64_t)s * gain) >> 32);
 }
 
+/* the operators' other waves (fm.h), made from the sine as they're needed: 0 is the sine itself */
+static inline int32_t FM_HOT wave(uint32_t p, int w)
+{
+    if (w >= 4) {                               /* 5..8: twice as fast, in the first half only */
+        if (p & 0x80000000u) return 0;
+        p <<= 1;
+        w -= 4;
+    }
+    const int32_t s = sine(p);
+    switch (w) {
+    case 1: return (s >> 15) * ((s < 0 ? -s : s) >> 15);                  /* peaked (15 bits each: plenty) */
+    case 2: return s > 0 ? s : 0;                                          /* half */
+    case 3: return s > 0 ? (s >> 15) * (s >> 15) : 0;                      /* half peaked */
+    default: return s;
+    }
+}
+static inline int32_t FM_HOT oscw(uint32_t phase, int32_t mod, int32_t gain, int w)
+{
+    if (!w) return osc(phase, mod, gain);
+    const int32_t s = wave(phase + ((uint32_t)mod << 8), w);
+    return (int32_t)(((int64_t)s * gain) >> 32);
+}
+
 /* ------------------------------------------------------------ the 32 algorithms
  * For each: the carriers, and for each operator, which operators modulate it (bit k-1: operator k).
  * Every modulator is numbered above the operator it modulates, so working from 6 down to 1 has
@@ -464,7 +487,7 @@ void fm_voice_pitch(fm_voice_t *v, float ratio)
 
 /* ------------------------------------------------------------ working out a block */
 /* a whole block of one operator, its input (or NULL) given */
-static void FM_HOT op_block(fm_op_t *o, const int32_t *in, int32_t *out, int32_t g0, int32_t g1)
+static void FM_HOT op_block(fm_op_t *o, const int32_t *in, int32_t *out, int32_t g0, int32_t g1, int w)
 {
     uint32_t ph = o->phase;
     const uint32_t inc = o->inc;
@@ -475,7 +498,14 @@ static void FM_HOT op_block(fm_op_t *o, const int32_t *in, int32_t *out, int32_t
     }
     const int32_t dg = (g1 - g0) / FM_BLOCK;
     int32_t g = g0;
-    if (in) {
+    if (w) {                                    /* another wave: a loop for each (the sine's below stay as fast as ever) */
+#define WAVE_LOOP(W) for (int i = 0; i < FM_BLOCK; i++) { g += dg; out[i] = oscw(ph, in ? in[i] : 0, g, W); ph += inc; } break
+        switch (w) {
+        case 1: WAVE_LOOP(1); case 2: WAVE_LOOP(2); case 3: WAVE_LOOP(3); case 4: WAVE_LOOP(4);
+        case 5: WAVE_LOOP(5); case 6: WAVE_LOOP(6); default: WAVE_LOOP(7);
+        }
+#undef WAVE_LOOP
+    } else if (in) {
         for (int i = 0; i < FM_BLOCK; i++) { g += dg; out[i] = osc(ph, in[i], g); ph += inc; }
     } else {
         for (int i = 0; i < FM_BLOCK; i++) { g += dg; out[i] = osc(ph, 0, g); ph += inc; }
@@ -538,7 +568,7 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
             int32_t x = (y1 + y2) >> fbs;
             for (int k = fo; k >= fs; k--) {
                 g[k] += d[k];
-                x = osc(ph[k], x, g[k]);
+                x = oscw(ph[k], x, g[k], patch[fm_op_wave(k + 1)] & 7);
                 ph[k] += v->op[k].inc;
                 buf[k][i] = x;
             }
@@ -562,6 +592,7 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
                 src = in;
             }
         }
+        const int w = patch[fm_op_wave(k + 1)] & 7;
         if (k == fo && fb) {                    /* feeding back on itself, a sample at a time */
             uint32_t ph = o->phase;
             int32_t y1 = v->fb1, y2 = v->fb2;
@@ -570,7 +601,7 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
             for (int i = 0; i < FM_BLOCK; i++) {
                 g += dg;
                 int32_t x = ((y1 + y2) >> fbs) + (src ? src[i] : 0);
-                int32_t y = osc(ph, x, g);
+                int32_t y = oscw(ph, x, g, w);
                 ph += o->inc;
                 y2 = y1;
                 y1 = y;
@@ -578,7 +609,7 @@ bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict lef
             }
             o->phase = ph;
             v->fb1 = y1; v->fb2 = y2;
-        } else op_block(o, src, buf[k], g0[k], g1[k]);
+        } else op_block(o, src, buf[k], g0[k], g1[k], w);
     }
 
     /* the carriers, mixed: 2^24 to a cycle of amplitude, so one at full level is 2 << 24 */
