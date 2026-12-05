@@ -4,16 +4,31 @@
  */
 /* The step sequencer: see steps.h. After Amber 16's steps.c, on the loop recorder's clock. */
 #include "steps.h"
+#include "drums.h"                              /* the drums' numbers, for the starting patterns */
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define STEPS_RAM EXT_RAM_BSS_ATTR              /* in PSRAM: read a step at a time, and internal RAM is scarce */
+#else
+#define STEPS_RAM
+#endif
 
-static pattern_t s_pat[STEPS_PATTERNS];
+/* the drums went on the end, so a pattern kept before them is exactly the start of one */
+_Static_assert(offsetof(pattern_t, drums) == STEPS_PATTERN_V1_SIZE, "a pattern from before the drums must be the start of one");
+_Static_assert(DRUM_COUNT <= 16, "a bit a drum");
+
+static STEPS_RAM pattern_t s_pat[STEPS_PATTERNS];
 static volatile int s_sel, s_next = -1;         /* the pattern, and one waiting for its turn */
 static volatile bool s_enabled, s_rec, s_trans_mode;
 static volatile int s_pos = -1, s_cursor;
 static volatile int s_transpose;
 static volatile uint32_t s_dirty;
 static volatile unsigned s_changes;
+static steps_drum_out_t s_drum_out;
+static volatile unsigned s_pad_hits;
+static volatile int s_pad_drum = -1;
 
 /* the audio task's */
 static bool s_was_running;
@@ -22,6 +37,7 @@ static int s_sounding = -1;                     /* the note we've started */
 static bool s_tied;                             /* it's being held into the next step */
 static double s_off_at = -1;                    /* when its note length ends (ticks); -1 none */
 static double s_now;                            /* the transport's position at the last block's end */
+static uint16_t s_drum_skip;                    /* drums just recorded into the coming step: heard already */
 
 #define SIXTEENTH (LOOP_PPQ / 4)
 
@@ -44,17 +60,50 @@ static void fill(pattern_t *p, int swing, const char *const notes[16], const cha
         if (flags[i] == 't' || flags[i] == 'b') f |= ST_TIE;
         p->s[i] = (step_t){ nn(notes[i]), f };
     }
+    memset(p->drums, 0, sizeof(p->drums));
+    memset(p->drum_acc, 0, sizeof(p->drum_acc));
+}
+/* a drum part for a starting pattern, a string a drum: x a hit, X accented, anything else a rest */
+static void drums_fill(pattern_t *p, int drum, const char *hits)
+{
+    for (int i = 0; i < 16; i++) {
+        const uint16_t bit = (uint16_t)(1u << drum);
+        if (hits[i] == 'x' || hits[i] == 'X') p->drums[i] |= bit;
+        if (hits[i] == 'X') p->drum_acc[i] |= bit;
+    }
+}
+static void make_default(int i, pattern_t *p)
+{
+    if (i == 0) {                               /* a driving line (try Round Bass), four on the floor */
+        static const char *const drive[16] = { "A1", "A1", "A2", 0, "G1", "A1", "C2", "A1", "A1", "E2", 0, "D2", "A1", "G1", "A2", "C2" };
+        fill(p, 50, drive, "a.a..t.aa..a.ta.");
+        drums_fill(p, DRUM_KICK, "X...x...X...x...");
+        drums_fill(p, DRUM_CLAP, "....X.......X...");
+        drums_fill(p, DRUM_HAT_CLOSED, "x.x.x.x.x.x.x.x.");
+        drums_fill(p, DRUM_HAT_OPEN, "..............x.");
+    } else if (i == 1) {                        /* a swung bass line, with rimshot and cowbell */
+        static const char *const bass[16] = { "E1", 0, "E2", "E1", 0, "G1", "A1", 0, "E1", 0, "B1", "D2", 0, "B1", "A1", "G1" };
+        fill(p, 58, bass, "a..t.a.....at..t");
+        drums_fill(p, DRUM_KICK, "X......x..X.....");
+        drums_fill(p, DRUM_SNARE, "....X.......X...");
+        drums_fill(p, DRUM_HAT_CLOSED, "x.x.x.x.x.x.x.xx");
+        drums_fill(p, DRUM_RIM, "...x......x....x");
+        drums_fill(p, DRUM_COWBELL, "..x...x...x...x.");
+    } else {
+        static const char *const none[16] = { 0 };
+        fill(p, 50, none, "................");
+    }
 }
 void steps_defaults(void)
 {
-    /* 1: a driving line (try Round Bass); 2: a swung bass line */
-    static const char *const drive[16] = { "A1", "A1", "A2", 0, "G1", "A1", "C2", "A1", "A1", "E2", 0, "D2", "A1", "G1", "A2", "C2" };
-    fill(&s_pat[0], 50, drive, "a.a..t.aa..a.ta.");
-    static const char *const bass[16] = { "E1", 0, "E2", "E1", 0, "G1", "A1", 0, "E1", 0, "B1", "D2", 0, "B1", "A1", "G1" };
-    fill(&s_pat[1], 58, bass, "a..t.a.....at..t");
-    static const char *const none[16] = { 0 };
-    for (int i = 2; i < STEPS_PATTERNS; i++) fill(&s_pat[i], 50, none, "................");
+    for (int i = 0; i < STEPS_PATTERNS; i++) make_default(i, &s_pat[i]);
     s_changes++;
+}
+bool steps_default_notes(int i, const pattern_t *p)
+{
+    pattern_t d;
+    make_default(i, &d);
+    return memcmp(&d, p, STEPS_PATTERN_V1_SIZE) == 0;
 }
 
 void steps_init(void)
@@ -68,6 +117,7 @@ void steps_init(void)
     s_sel = 0;
     s_next = -1;
     s_transpose = 0;
+    s_drum_skip = 0;
     steps_defaults();
 }
 
@@ -83,6 +133,8 @@ int steps_transpose(void) { return s_transpose; }
 uint32_t steps_dirty(void) { return s_dirty; }
 void steps_clean(uint32_t bits) { s_dirty &= ~bits; }
 unsigned steps_changes(void) { return s_changes; }
+void steps_set_drum_out(steps_drum_out_t out) { s_drum_out = out; }
+unsigned steps_pad_hits(int *drum) { if (drum) *drum = s_pad_drum; return s_pad_hits; }
 
 void steps_select(int i)
 {
@@ -134,6 +186,28 @@ static double step_start(long g, int swing)
     return (double)(g / 2) * pair + ((g & 1) ? pair * sw : 0.0);
 }
 
+void steps_drum_rec(int drum, uint8_t vel)
+{
+    if (drum < 0 || drum >= 16 || !vel) return;
+    s_pad_drum = drum;                          /* (the screen shows the drum last hit) */
+    s_pad_hits++;
+    if (!s_rec) return;
+    pattern_t *p = &s_pat[s_sel];
+    const int len = p->len ? p->len : 1;
+    const uint16_t bit = (uint16_t)(1u << drum);
+    int i = s_cursor % len;                     /* stopped: the cursor's step, which stays put */
+    if (s_pos >= 0) {                           /* playing: the nearest step, the one played or the one coming */
+        const double prev = step_start(s_g - 1, p->swing), next = step_start(s_g, p->swing);
+        if (next - s_now < s_now - prev) {
+            i = (int)(s_g % len);
+            s_drum_skip |= bit;                 /* it's sounding now: not again when its step comes */
+        } else i = (int)((s_g - 1) % len);
+    }
+    p->drums[i] |= bit;
+    if (vel >= 110) p->drum_acc[i] |= bit; else p->drum_acc[i] &= (uint16_t)~bit;   /* a hard hit: accented */
+    steps_edited(s_sel);
+}
+
 void steps_block(double from, double to, bool running, looper_emit_t emit)
 {
     if (!running || !s_enabled) {
@@ -141,6 +215,7 @@ void steps_block(double from, double to, bool running, looper_emit_t emit)
         if (s_pos != -1) { s_pos = -1; s_changes++; }
         if (s_next >= 0) { s_sel = s_next; s_next = -1; }
         s_was_running = false;
+        s_drum_skip = 0;
         s_now = 0;
         return;
     }
@@ -158,6 +233,12 @@ void steps_block(double from, double to, bool running, looper_emit_t emit)
         if (pos == 0 && s_next >= 0) { s_sel = s_next; s_next = -1; p = &s_pat[s_sel]; }
         s_pos = pos;
         const step_t *st = &p->s[pos];
+        if (s_drum_out) {                       /* the drums first */
+            uint16_t d = p->drums[pos] & (uint16_t)~s_drum_skip;
+            for (int k = 0; d; k++, d >>= 1)
+                if (d & 1) s_drum_out(k, (p->drum_acc[pos] >> k) & 1 ? 127 : 90);
+        }
+        s_drum_skip = 0;
         const double step_len = step_start(s_g + 1, p->swing) - t;
         const int prev = s_sounding;
         const bool tied = s_tied;

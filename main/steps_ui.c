@@ -6,12 +6,16 @@
  * the transport (shared with the loop recorder), Steps on/off, Rec, Transpose, the 8 patterns and
  * Clear; the step at the cursor edited with Rest, Accent, Tie, -1, +1, Oct- and Oct+; and dials for
  * the tempo (the loop's), the pattern's length, note length and swing, dragged up or down.
+ * Drums shows the pattern's drum part instead, a drum at a time (< > or a pad chooses it): a tap on a
+ * step puts the drum there or takes it off, and the edit buttons give way to the drum's own row.
  * The patterns, which one is chosen and whether the steps are on are kept in NVS ("steps"). */
 #include "steps_ui.h"
 #include "steps.h"
 #include "looper.h"
+#include "drums.h"
 #include "ui_kit.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
 #include "nvs.h"
@@ -23,6 +27,12 @@
 static lv_obj_t *s_btn, *s_btn_lbl;
 static lv_obj_t *s_page, *s_state, *s_cell[STEPS_MAX], *s_cell_num[STEPS_MAX], *s_cell_note[STEPS_MAX], *s_cell_flag[STEPS_MAX];
 static lv_obj_t *s_play, *s_on, *s_rec, *s_trans, *s_pat[STEPS_PATTERNS], *s_clear, *s_dial_val[4];
+static lv_obj_t *s_ed[7], *s_mode_notes, *s_mode_drums, *s_dr_row, *s_dr_name, *s_dr_hint, *s_dr_clear;
+static bool s_drums;                            /* the cells show a drum's part, not the notes */
+static int s_drum = DRUM_KICK;                  /* the drum they show */
+static unsigned s_pad_seen;
+static int s_shown_drum = -3;
+static uint32_t s_dr_clear_armed;
 static unsigned s_shown = ~0u;
 static int s_shown_pos = -2;
 static loop_state_t s_shown_tr = (loop_state_t)-1;
@@ -31,6 +41,7 @@ static uint32_t s_clear_armed;
 /* ------------------------------------------------------------ keeping them */
 #define NVS_KEY "steps"
 typedef struct { uint8_t format, sel, enabled, spare; pattern_t p[STEPS_PATTERNS]; } stored_t;
+#define STORED_FORMAT 2                         /* 1: before the drums (patterns of STEPS_PATTERN_V1_SIZE) */
 static bool s_dirty;
 static uint32_t s_dirty_at;
 static unsigned s_saved_changes;
@@ -40,15 +51,32 @@ static bool s_saved_on;
 void steps_ui_load(void)
 {
 #ifdef ESP_PLATFORM
-    static stored_t st;
-    size_t n = sizeof(st);
     nvs_handle_t h;
     if (nvs_open("sienna", NVS_READONLY, &h) != ESP_OK) return;
-    if (nvs_get_blob(h, NVS_KEY, &st, &n) == ESP_OK && n == sizeof(st) && st.format == 1) {
-        for (int i = 0; i < STEPS_PATTERNS; i++) *steps_pattern(i) = st.p[i];
-        steps_select(st.sel);
-        steps_enable(st.enabled != 0);
+    size_t n = 0;
+    uint8_t *b = NULL;
+    if (nvs_get_blob(h, NVS_KEY, NULL, &n) == ESP_OK && n >= 4 && n <= sizeof(stored_t) && (b = malloc(n)) != NULL
+        && nvs_get_blob(h, NVS_KEY, b, &n) == ESP_OK) {
+        const stored_t *st = (const stored_t *)b;
+        if (b[0] == STORED_FORMAT && n == sizeof(stored_t)) {
+            for (int i = 0; i < STEPS_PATTERNS; i++) *steps_pattern(i) = st->p[i];
+            steps_select(st->sel);
+            steps_enable(st->enabled != 0);
+        } else if (b[0] == 1 && n == 4 + STEPS_PATTERNS * STEPS_PATTERN_V1_SIZE) {   /* kept before the drums */
+            for (int i = 0; i < STEPS_PATTERNS; i++) {
+                pattern_t *p = steps_pattern(i);
+                const bool same = steps_default_notes(i, (const pattern_t *)(b + 4 + i * STEPS_PATTERN_V1_SIZE));
+                memcpy(p, b + 4 + i * STEPS_PATTERN_V1_SIZE, STEPS_PATTERN_V1_SIZE);
+                if (!same) {                    /* (a starting pattern left as it was keeps its beat) */
+                    memset(p->drums, 0, sizeof(p->drums));
+                    memset(p->drum_acc, 0, sizeof(p->drum_acc));
+                }
+            }
+            steps_select(b[1]);
+            steps_enable(b[2] != 0);
+        }
     }
+    free(b);
     nvs_close(h);
 #endif
     steps_clean(~0u);
@@ -64,17 +92,20 @@ static void save(void)
     s_saved_sel = steps_selected();
     s_saved_on = steps_enabled();
 #ifdef ESP_PLATFORM
-    static stored_t st;
-    st.format = 1;
-    st.sel = (uint8_t)steps_selected();
-    st.enabled = steps_enabled();
-    st.spare = 0;
-    for (int i = 0; i < STEPS_PATTERNS; i++) st.p[i] = *steps_pattern(i);
+    stored_t *st = malloc(sizeof(*st));         /* (800 bytes: for the moment it takes, not kept) */
+    if (!st) return;
+    st->format = STORED_FORMAT;
+    st->sel = (uint8_t)steps_selected();
+    st->enabled = steps_enabled();
+    st->spare = 0;
+    for (int i = 0; i < STEPS_PATTERNS; i++) st->p[i] = *steps_pattern(i);
     nvs_handle_t h;
-    if (nvs_open("sienna", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, NVS_KEY, &st, sizeof(st));
-    nvs_commit(h);
-    nvs_close(h);
+    if (nvs_open("sienna", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, NVS_KEY, st, sizeof(*st));
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    free(st);
 #endif
 }
 
@@ -117,7 +148,19 @@ static void dial_touch(lv_event_t *e)           /* drag up or down */
     dial_set(d, v0 + (y0 - pt.y) / px[d]);
 }
 
-static void cell_cb(lv_event_t *e) { steps_set_cursor((int)(intptr_t)lv_event_get_user_data(e)); }
+static void cell_cb(lv_event_t *e)
+{
+    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+    steps_set_cursor(i);
+    if (!s_drums) return;
+    const int sel = steps_selected();           /* showing a drum: a tap puts it on this step, or takes it off */
+    pattern_t *p = steps_pattern(sel);
+    if (i >= p->len) return;
+    const uint16_t bit = (uint16_t)(1u << s_drum);
+    p->drums[i] ^= bit;
+    p->drum_acc[i] &= p->drums[i];
+    steps_edited(sel);
+}
 static void play_cb(lv_event_t *e) { (void)e; if (!steps_enabled()) steps_enable(true); looper_play_stop(); }
 static void on_cb(lv_event_t *e) { (void)e; steps_enable(!steps_enabled()); }
 static void rec_cb(lv_event_t *e) { (void)e; steps_record(!steps_recording()); }
@@ -141,7 +184,65 @@ static void edit_cb(lv_event_t *e)              /* the step at the cursor */
     if (what >= 3) { st->note = (uint8_t)(n < 12 ? 12 : n > 108 ? 108 : n); st->flags |= ST_ON; }
     steps_edited(sel);
 }
-static void clear_cb(lv_event_t *e)             /* twice within 3 s: every step a rest */
+/* the drum row: choose the drum, accent it on the cursor's step, take it off every step */
+static void dr_disarm(void)
+{
+    s_dr_clear_armed = 0;
+    if (s_dr_clear) lv_label_set_text(lv_obj_get_child(s_dr_clear, 0), "Clear drum");
+}
+static void dr_step_cb(lv_event_t *e)
+{
+    s_drum = (s_drum + (int)(intptr_t)lv_event_get_user_data(e) + DRUM_COUNT) % DRUM_COUNT;
+    dr_disarm();
+    s_shown = ~0u;
+}
+static void dr_acc_cb(lv_event_t *e)
+{
+    (void)e;
+    const int i = steps_cursor(), sel = steps_selected();
+    pattern_t *p = steps_pattern(sel);
+    if (i >= p->len) return;
+    const uint16_t bit = (uint16_t)(1u << s_drum);
+    if (!(p->drums[i] & bit)) { p->drums[i] |= bit; p->drum_acc[i] |= bit; }   /* not there: in, accented */
+    else p->drum_acc[i] ^= bit;
+    steps_edited(sel);
+}
+static void dr_clear_cb(lv_event_t *e)          /* twice within 3 s: this drum off every step */
+{
+    (void)e;
+    const uint32_t now = lv_tick_get();
+    if (!s_dr_clear_armed || now - s_dr_clear_armed > 3000) {
+        s_dr_clear_armed = now ? now : 1;
+        lv_label_set_text(lv_obj_get_child(s_dr_clear, 0), "Sure?");
+        return;
+    }
+    dr_disarm();
+    const int sel = steps_selected();
+    pattern_t *p = steps_pattern(sel);
+    const uint16_t keep = (uint16_t)~(1u << s_drum);
+    for (int i = 0; i < STEPS_MAX; i++) { p->drums[i] &= keep; p->drum_acc[i] &= keep; }
+    steps_edited(sel);
+}
+static void show_mode(void)                     /* the edit buttons, or the drum row in their place */
+{
+    for (int i = 0; i < 7; i++) {
+        if (s_drums) lv_obj_add_flag(s_ed[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(s_ed[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_drums) lv_obj_remove_flag(s_dr_row, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_dr_row, LV_OBJ_FLAG_HIDDEN);
+    lit(s_mode_notes, !s_drums, C_ACCENT);
+    lit(s_mode_drums, s_drums, C_ACCENT);
+    s_shown = ~0u;
+}
+static void mode_cb(lv_event_t *e)              /* Notes / Drums */
+{
+    s_drums = lv_event_get_user_data(e) != NULL;
+    dr_disarm();
+    show_mode();
+}
+
+static void clear_cb(lv_event_t *e)             /* twice within 3 s: every step a rest (showing the drums: every drum off) */
 {
     (void)e;
     uint32_t now = lv_tick_get();
@@ -154,7 +255,8 @@ static void clear_cb(lv_event_t *e)             /* twice within 3 s: every step 
     lv_label_set_text(lv_obj_get_child(s_clear, 0), "Clear");
     int sel = steps_selected();
     pattern_t *p = steps_pattern(sel);
-    for (int i = 0; i < STEPS_MAX; i++) p->s[i].flags = 0;
+    if (s_drums) { memset(p->drums, 0, sizeof(p->drums)); memset(p->drum_acc, 0, sizeof(p->drum_acc)); }
+    else for (int i = 0; i < STEPS_MAX; i++) p->s[i].flags = 0;
     steps_set_cursor(0);
     steps_edited(sel);
 }
@@ -165,7 +267,9 @@ static void done_cb(lv_event_t *e)
     if (!s_page) return;
     lv_obj_delete(s_page);
     s_page = NULL;                              /* (everything below was on it) */
+    s_dr_clear = NULL;
     s_clear_armed = 0;
+    s_dr_clear_armed = 0;
 }
 
 static void page_open(lv_event_t *e)
@@ -178,6 +282,8 @@ static void page_open(lv_event_t *e)
     lv_obj_set_style_text_letter_space(t, 2, 0);
     s_state = kit_text(s_page, 150, 22, &lv_font_montserrat_22, C_TEXT, "");
     kit_button(s_page, 1024 - 12 - 120, 10, 120, 44, "Done", done_cb, NULL);
+    s_mode_notes = kit_button(s_page, 628, 10, 112, 44, "Notes", mode_cb, NULL);
+    s_mode_drums = kit_button(s_page, 746, 10, 112, 44, "Drums", mode_cb, (void *)1);
 
     char b[8];
     for (int i = 0; i < STEPS_MAX; i++) {       /* the cells */
@@ -206,7 +312,21 @@ static void page_open(lv_event_t *e)
     y = 290; x = 16;                            /* editing the step at the cursor */
     static const char *const ed[7] = { "Rest", "Accent", "Tie", "-1", "+1", "Oct -", "Oct +" };
     static const int ew[7] = { 80, 92, 70, 52, 52, 68, 68 };
-    for (int i = 0; i < 7; i++) { kit_button(s_page, x, y, ew[i], 76, ed[i], edit_cb, (void *)(intptr_t)i); x += ew[i] + 6; }
+    for (int i = 0; i < 7; i++) { s_ed[i] = kit_button(s_page, x, y, ew[i], 76, ed[i], edit_cb, (void *)(intptr_t)i); x += ew[i] + 6; }
+    {                                           /* in their place, showing the drums: < the drum >, Accent, Clear drum */
+        const int w = x - 16 - 6;
+        s_dr_row = kit_box(s_page, 16, y, w, 76, C_BG);
+        int dx = 0;
+        kit_button(s_dr_row, dx, 0, 56, 76, LV_SYMBOL_LEFT, dr_step_cb, (void *)(intptr_t)-1); dx += 62;
+        lv_obj_t *nb = kit_box(s_dr_row, dx, 0, 178, 76, C_PANEL);
+        lv_obj_set_style_radius(nb, 8, 0);
+        s_dr_name = kit_centred(nb, 12, 178, &lv_font_montserrat_22, C_ACCENT, "");
+        s_dr_hint = kit_centred(nb, 46, 178, &lv_font_montserrat_12, C_DIM, "");
+        dx += 184;
+        kit_button(s_dr_row, dx, 0, 56, 76, LV_SYMBOL_RIGHT, dr_step_cb, (void *)(intptr_t)1); dx += 62;
+        kit_button(s_dr_row, dx, 0, 92, 76, "Accent", dr_acc_cb, NULL); dx += 98;
+        s_dr_clear = kit_button(s_dr_row, dx, 0, w - dx, 76, "Clear drum", dr_clear_cb, NULL);
+    }
     static const char *const dn[4] = { "Tempo", "Length", "Note length", "Swing" };
     for (int d = 0; d < 4; d++) {               /* the dials */
         int w = (1008 - x - 6 * (3 - d)) / (4 - d);
@@ -224,11 +344,14 @@ static void page_open(lv_event_t *e)
         "keys fill the steps one after another; while it plays, a key goes into the step playing. Accent plays a step harder;\n"
         "Tie holds it into the next step. Transpose: while it plays, a key moves the whole pattern (C4 plays it as written).\n"
         "Drag a dial up or down. The steps share the loop recorder's tempo and Play/Stop, so they always line up with a loop:\n"
-        "Play here starts both. Choosing another pattern while one plays starts it at the top of the next time round.");
+        "Play here starts both. Choosing another pattern while one plays starts it at the top of the next time round.\n"
+        "Drums shows the pattern's beat a drum at a time (a pad chooses it): tap a step to put the drum there or take it off.\n"
+        "With Rec on, the pads play into it: while it plays, into the nearest step; stopped, into the chosen step.");
     lv_obj_set_style_text_line_space(n, 6, 0);
     s_shown = ~0u;
     s_shown_pos = -2;
     s_shown_tr = (loop_state_t)-1;
+    show_mode();
     steps_ui_tick();
 }
 
@@ -268,9 +391,18 @@ void steps_ui_tick(void)
         s_clear_armed = 0;
         lv_label_set_text(lv_obj_get_child(s_clear, 0), "Clear");
     }
+    if (s_dr_clear_armed && lv_tick_get() - s_dr_clear_armed > 3000) dr_disarm();
+    int pad;
+    const unsigned hits = steps_pad_hits(&pad);
+    if (hits != s_pad_seen) {                   /* a pad hit chooses the drum shown */
+        s_pad_seen = hits;
+        if (pad >= 0 && pad < DRUM_COUNT && pad != s_drum) { s_drum = pad; dr_disarm(); }
+    }
+    const int drum_key = s_drums ? s_drum : -2;
     static int bpm_shown = -1;                  /* (the tempo can change elsewhere: the Loop page, the KeyLab's Tap) */
     const int bpm = (int)(looper_tempo() + 0.5f);
-    if (ch == s_shown && pos == s_shown_pos && lst.state == s_shown_tr && bpm == bpm_shown) return;
+    if (ch == s_shown && pos == s_shown_pos && lst.state == s_shown_tr && bpm == bpm_shown && drum_key == s_shown_drum) return;
+    s_shown_drum = drum_key;
     bpm_shown = bpm;
     s_shown = ch;
     s_shown_pos = pos;
@@ -278,7 +410,34 @@ void steps_ui_tick(void)
     const pattern_t *p = steps_pattern(steps_selected());
     const int cur = steps_cursor();
     char b[64], nb[8];
-    for (int i = 0; i < STEPS_MAX; i++) {
+    if (s_drums) {                              /* the drum shown: a coloured cell where it plays */
+        const uint16_t bit = (uint16_t)(1u << s_drum);
+        int nhits = 0;
+        for (int i = 0; i < STEPS_MAX; i++) {
+            const bool used = i < p->len, hit = used && (p->drums[i] & bit), acc = hit && (p->drum_acc[i] & bit);
+            const int others = used ? __builtin_popcount(p->drums[i] & (uint16_t)~bit) : 0;
+            nhits += hit;
+            lv_label_set_text(s_cell_note[i], "");
+            if (acc && others) snprintf(b, sizeof(b), "ACC +%d", others);
+            else if (acc) snprintf(b, sizeof(b), "ACC");
+            else if (others) snprintf(b, sizeof(b), "+%d", others);     /* how many other drums play here */
+            else b[0] = 0;
+            lv_label_set_text(s_cell_flag[i], b);
+            const uint32_t bg = !used ? C_BG
+                              : hit ? (i == pos ? 0xFFD27A : acc ? 0xE0962A : 0x8A5E18)
+                              : i == pos ? 0x3A4652 : (i / 4) % 2 ? 0x1E252C : C_PANEL;
+            lv_obj_set_style_bg_color(s_cell[i], lv_color_hex(bg), 0);
+            lv_obj_set_style_border_width(s_cell[i], i == cur ? 3 : 0, 0);
+            lv_obj_set_style_text_color(s_cell_num[i], lv_color_hex(hit ? 0x101418 : C_DIM), 0);
+            lv_obj_set_style_text_color(s_cell_flag[i], lv_color_hex(hit ? 0x101418 : C_DIM), 0);
+        }
+        lv_label_set_text(s_dr_name, drum_name(s_drum));
+        snprintf(b, sizeof(b), "%d of %d  -  %d hit%s", s_drum + 1, DRUM_COUNT, nhits, nhits == 1 ? "" : "s");
+        lv_label_set_text(s_dr_hint, b);
+    }
+    for (int i = 0; i < STEPS_MAX && !s_drums; i++) {
+        lv_obj_set_style_text_color(s_cell_num[i], lv_color_hex(C_DIM), 0);
+        lv_obj_set_style_text_color(s_cell_flag[i], lv_color_hex(C_ACCENT), 0);
         const step_t *st = &p->s[i];
         const bool used = i < p->len;
         if (!used) lv_label_set_text(s_cell_note[i], "");

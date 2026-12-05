@@ -414,6 +414,7 @@ void synth_init(float fs)
     s_filt_changes++;
     looper_init(fs);
     steps_init();
+    steps_set_drum_out(drum_hit);                       /* the steps' drum parts */
     arp_init(fs);
     drum_init(fs);
     s_rate = fs;
@@ -935,8 +936,10 @@ void synth_render(float *L, float *R, int n)
     }
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
         const midi_msg_t *m = &s_q[s_qr & (QLEN - 1)];
-        if (m->cable == 0 && drum_midi(m->status, m->d1, m->d2))   /* the pads, on channel 10: the drums' */
+        if (m->cable == 0 && drum_midi(m->status, m->d1, m->d2)) {   /* the pads, on channel 10: the drums' */
             looper_input(m);                            /* (recorded, if the loop is recording) */
+            if (MIDI_TYPE(m) == MIDI_NOTE_ON && m->d2) steps_drum_rec(drum_for_note(m->d1), m->d2);   /* (and the steps, with Rec on) */
+        }
         else if (m->cable == 0 && !steps_input(m))      /* not the KeyLab's DAW port, nor a key transposing the steps */
             arp_input(m, keys_out);                     /* (through the arpeggiator: when it's on, it plays the keys) */
         __atomic_store_n(&s_qr, s_qr + 1, __ATOMIC_RELEASE);

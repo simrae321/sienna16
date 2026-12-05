@@ -13,6 +13,11 @@
  *   - recording: each key pressed is written into the step at the cursor (or, while it plays, the
  *     nearest step), and the cursor moves on; the key sounds as usual;
  *   - transpose: while it plays, a key moves the pattern (C4 = as written) and isn't played itself.
+ * Each pattern also has a drum part (from Amber 16's step 34): for each step, which of the kit's drums
+ * (drums.h) play there and which of those are accented. It plays with the notes, at the same length and
+ * swing, through steps_set_drum_out(). The pads record into it with Rec on (steps_drum_rec): while it
+ * plays, into the nearest step; while stopped, into the cursor's step, which stays put so several drums
+ * can go on one step.
  * Plain C, so it can be tested on a PC. The screen keeps the patterns in NVS.
  */
 #pragma once
@@ -32,7 +37,12 @@ typedef struct {
     uint8_t swing;          /* 50..75 %: how much of each pair of steps the first gets */
     uint8_t spare;
     step_t s[STEPS_MAX];
+    /* the drums: bit n = drums.h's drum n, for each step; and which of those are accented */
+    uint16_t drums[STEPS_MAX];
+    uint16_t drum_acc[STEPS_MAX];
 } pattern_t;
+#define STEPS_PATTERN_V1_SIZE (4 + 2 * STEPS_MAX)       /* a pattern as kept before the drums: the start of one */
+typedef void (*steps_drum_out_t)(int drum, uint8_t velocity);
 
 /* the audio task */
 void steps_init(void);
@@ -40,6 +50,8 @@ bool steps_input(const midi_msg_t *m);          /* the keyboard first: true = us
 /* each block: the transport's position (in LOOP_PPQ ticks since it started) from and to, and whether it
  * runs; the steps due go out through emit */
 void steps_block(double from, double to, bool running, looper_emit_t emit);
+void steps_set_drum_out(steps_drum_out_t out);  /* where the drum parts play (drum_hit); none: silent */
+void steps_drum_rec(int drum, uint8_t velocity);/* a pad hit: recorded if Rec is on */
 
 /* the screen's side */
 void steps_defaults(void);                      /* the starting patterns (two to try, six empty) */
@@ -60,3 +72,5 @@ int steps_transpose(void);                      /* semitones */
 uint32_t steps_dirty(void);                     /* patterns changed since steps_clean(): a bit each */
 void steps_clean(uint32_t bits);
 unsigned steps_changes(void);                   /* goes up on any change, for redrawing */
+unsigned steps_pad_hits(int *drum);             /* pad hits so far, and the last one's drum */
+bool steps_default_notes(int i, const pattern_t *p);   /* pattern i's notes as they start (for NVS from before the drums) */

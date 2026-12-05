@@ -83,13 +83,18 @@ int main(void)
     looper_play_stop(); run(800);
     looper_clear(); run(2);
 
-    /* the steps play on theirs */
+    /* the steps play on theirs (their drums at the Drums level: off for this, then heard on their own) */
     steps_enable(true);
     sounds(1, 1, 0);
+    synth_set(SET_LVL_DRUMS, 0);
     looper_play_stop(); run(2);
     CHECK(run(1500) < 1e-4f);
+    synth_set(SET_LVL_DRUMS, 100); run(2);
+    CHECK(run(1500) > 0.01f);                   /* (pattern 1's beat, with its notes silent) */
+    synth_set(SET_LVL_DRUMS, 0); run(400);      /* (the last hits ring on) */
     sounds(0, 0, 1);
     CHECK(run(1500) > 0.01f);
+    synth_set(SET_LVL_DRUMS, 100);
     looper_play_stop(); run(800);
 
     /* a key held across a change of part goes off on the part it started on */
