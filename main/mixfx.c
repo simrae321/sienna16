@@ -14,7 +14,13 @@ static float s_cg, s_mg;                        /* each slot's effect, faded in 
 
 /* ------------------------------------------------------------ lines (short: static, a few KB) */
 #define ML 2048                                 /* 42 ms: the longest delay any of them needs */
-static float s_bl[ML], s_br[ML];                /* left and right (the ensemble and rotary use left for mono) */
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define MIX_LINES EXT_RAM_BSS_ATTR                  /* in PSRAM: 16 KB of internal RAM is too dear (the cache keeps up) */
+#else
+#define MIX_LINES
+#endif
+static MIX_LINES float s_bl[ML], s_br[ML];      /* left and right (the ensemble and rotary use left for mono) */
 static int s_w;
 static inline float tapf(const float *b, float d)   /* d samples ago, between samples */
 {
