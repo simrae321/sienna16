@@ -65,6 +65,8 @@ enum {
     SET_DETUNE,
     SET_VELOCITY,
     SET_LVL_KEYS, SET_LVL_LOOP, SET_LVL_STEPS,      /* the parts' levels (in part order): 100 is 0 dB */
+    SET_REV_TYPE,                                   /* the reverb's type: FX_ROOM .. FX_SHIMMER (fx.h), not 0..127 */
+    SET_DLY_SYNC,                                   /* on (not 0): the delay time is a note at the loop's tempo */
     SET_COUNT
 };
 void synth_set(int id, int v);

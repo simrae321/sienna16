@@ -12,7 +12,7 @@
  *   Delay   ping-pong echoes (left, right, left...) up to 1.5 s, darkened a little on each repeat.
  *           Changing the time glides, like a tape echo.
  *   Reverb  Dattorro's plate (J. Dattorro, "Effect Design, Part 1", JAES 1997): four input diffusers,
- *           then a figure-of-eight "tank" with a slowly moving allpass in each half.
+ *           then a figure-of-eight "tank" with a slowly moving allpass in each half. Four types (below).
  *
  * Delay and reverb are sends: turning one down lets what's already in it ring out, as on a mixer,
  * so changing patches never chops off a tail. All changes are smoothed.
@@ -32,7 +32,16 @@ typedef struct {
     float rev_time_s;       /* time to die away by 60 dB */
     float rev_tone_hz;      /* the damping in the tank: lower is darker */
     float rev_send;         /* 0..1 */
+    int rev_type;           /* FX_ROOM, FX_PLATE, FX_HALL or FX_SHIMMER */
 } fx_params_t;
+
+/* The reverb's types, all from the one plate (Dattorro's tank):
+ *   Room     the tank at half size: short, close, early reflections close together
+ *   Plate    the plate as it always was: dense and bright from the start
+ *   Hall     the tank with 30 ms before it starts, gentler diffusion and a slower, deeper movement:
+ *            a softer, wider, more distant sound
+ *   Shimmer  the plate, with its sound pitched up an octave and fed back in, so it rises as it rings */
+enum { FX_ROOM, FX_PLATE, FX_HALL, FX_SHIMMER, FX_REV_TYPES };
 
 #define FX_DELAY_MAX_S 1.5f
 #define FX_STRIPS 1         /* one chorus and delay (Amber 16 has two) */

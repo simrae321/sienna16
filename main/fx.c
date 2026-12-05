@@ -70,6 +70,13 @@ static inline float allpass_mod(line_t *l, float x, float g, float delay)
     push(l, v);
     return d + g * v;
 }
+static inline float allpass_d(line_t *l, float x, float g, int d)   /* (a delay shorter than the line) */
+{
+    float y = tap(l, d);
+    float v = x - g * y;
+    push(l, v);
+    return y + g * v;
+}
 static inline float lp1(float *z, float x, float a) { *z += a * (x - *z); return *z; }
 static float lp_coef(float hz, float fs) { return 1.0f - expf(-TWO_PI_F * hz / fs); }
 
@@ -102,6 +109,17 @@ static line_t s_rap1, s_rd1, s_rap2, s_rd2;   /* right half: 908 (moving), 4217,
 static float s_scale, s_exc, s_lap1_d, s_rap1_d;
 static float s_rbw, s_rbwa, s_rdl, s_rdr, s_rdampa, s_rdecay, s_rlfo;
 static int s_tl[7], s_tr[7];                  /* the output taps, scaled */
+/* the type (fx.h): the tank's size, and its delays and taps at that size */
+static int s_rtype = FX_PLATE, s_rtype_want = FX_PLATE;
+static float s_rsize = 1.0f, s_rexc = 1.0f, s_rlfo_hz = 1.0f, s_rdiff1 = 0.75f, s_rdiff2 = 0.625f;
+static int s_z_ld1, s_z_ld2, s_z_lap2, s_z_rd1, s_z_rd2, s_z_rap2, s_ztl[7], s_ztr[7];
+static float s_rout = 1.0f;                   /* the reverb's output while the type changes: down, then up again */
+static line_t s_pre;                          /* the hall's pre-delay */
+static int s_pre_d;
+/* the shimmer: the reverb's sound an octave up (two heads sweeping a short line), fed back in */
+#define SH_W 2048
+static line_t s_sh;
+static float s_sh_ph, s_sh_fb, s_sh_hp, s_sh_lp, s_sh_back;
 
 static int sc(int n) { int v = (int)((float)n * s_scale + 0.5f); return v < 1 ? 1 : v; }
 
@@ -114,6 +132,23 @@ static bool strip_new(strip_t *t, int dlen, bool psram)
     return t->ok;
 }
 
+/* the tank at the type's size: its delays and output taps (all within the lines, which are the plate's) */
+static int zs(int len) { int v = (int)((float)len * s_rsize + 0.5f); return v < 1 ? 1 : v > len ? len : v; }
+static void rev_type(int type)
+{
+    s_rtype = type;
+    s_rsize = type == FX_ROOM ? 0.5f : 1.0f;
+    s_rexc = type == FX_HALL ? 2.0f : type == FX_ROOM ? 0.5f : 1.0f;        /* how far the tank's allpasses move */
+    s_rlfo_hz = type == FX_HALL ? 0.6f : 1.0f;
+    s_rdiff1 = type == FX_HALL ? 0.5f : 0.75f;                              /* the input's diffusion */
+    s_rdiff2 = type == FX_HALL ? 0.45f : 0.625f;
+    s_pre_d = type == FX_HALL ? (int)(0.03f * s_fs) : 0;
+    s_z_ld1 = zs(s_ld1.len); s_z_ld2 = zs(s_ld2.len); s_z_lap2 = zs(s_lap2.len);
+    s_z_rd1 = zs(s_rd1.len); s_z_rd2 = zs(s_rd2.len); s_z_rap2 = zs(s_rap2.len);
+    for (int i = 0; i < 7; i++) { s_ztl[i] = zs(s_tl[i]); s_ztr[i] = zs(s_tr[i]); }
+    s_sh_fb = type == FX_SHIMMER ? 0.42f : 0.0f;
+}
+
 bool fx_init(float fs)
 {
     s_fs = fs;
@@ -124,16 +159,18 @@ bool fx_init(float fs)
     s_exc = 16.0f * s_scale;
     s_lap1_d = (float)sc(672);
     s_rap1_d = (float)sc(908);
-    ok = ok && line_new(&s_lap1, (int)(s_lap1_d + s_exc) + 3, false) && line_new(&s_ld1, sc(4453), false)
+    ok = ok && line_new(&s_lap1, (int)(s_lap1_d + 2.0f * s_exc) + 3, false)   /* (the hall moves twice as far) */ && line_new(&s_ld1, sc(4453), false)
             && line_new(&s_lap2, sc(1800), false) && line_new(&s_ld2, sc(3720), false)
-            && line_new(&s_rap1, (int)(s_rap1_d + s_exc) + 3, false) && line_new(&s_rd1, sc(4217), false)
-            && line_new(&s_rap2, sc(2656), false) && line_new(&s_rd2, sc(3163), false);
+            && line_new(&s_rap1, (int)(s_rap1_d + 2.0f * s_exc) + 3, false) && line_new(&s_rd1, sc(4217), false)
+            && line_new(&s_rap2, sc(2656), false) && line_new(&s_rd2, sc(3163), false)
+            && line_new(&s_pre, (int)(0.04f * fs) + 2, false) && line_new(&s_sh, SH_W + 4, false);
     /* Part B's, all in PSRAM: its chorus lines are small enough to live in the cache, and the internal RAM
      * stays as step 22 left it, for the screen, USB and I2S. (No room at all: Part B shares Part A's.) */
     for (int k = 1; k < FX_STRIPS; k++) if (ok) strip_new(&s_st[k], dlen, true);
     static const int tl[7] = { 266, 2974, 1913, 1996, 1990, 187, 1066 };
     static const int tr[7] = { 353, 3627, 1228, 2673, 2111, 335, 121 };
     for (int i = 0; i < 7; i++) { s_tl[i] = sc(tl[i]); s_tr[i] = sc(tr[i]); }
+    rev_type(FX_PLATE);
     s_ch_lpa = lp_coef(9000.0f, fs);        /* the chorus's bucket-brigade darkening */
     s_dlpa = lp_coef(6000.0f, fs);          /* each echo a little darker */
     s_rbwa = lp_coef(10000.0f, fs);         /* the reverb's input bandwidth */
@@ -142,7 +179,7 @@ bool fx_init(float fs)
     if (ok) {
         int fast = 0, total = 0, strips = 0;
         line_t *all[] = { &s_rin[0], &s_rin[1], &s_rin[2], &s_rin[3], &s_lap1, &s_ld1, &s_lap2, &s_ld2,
-                          &s_rap1, &s_rd1, &s_rap2, &s_rd2 };
+                          &s_rap1, &s_rd1, &s_rap2, &s_rd2, &s_pre, &s_sh };
         for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
             total += all[i]->len * 4;
             if (is_internal(all[i]->b)) fast += all[i]->len * 4;
@@ -158,7 +195,7 @@ bool fx_init(float fs)
     } else {
         snprintf(s_mem, sizeof(s_mem), "no memory: effects off");
     }
-    fx_params_t p = { 0, 0.5f, 0.4f, 0.3f, 0, 1.5f, 6000.0f, 0 };
+    fx_params_t p = { 0, 0.5f, 0.4f, 0.3f, 0, 1.5f, 6000.0f, 0, FX_PLATE };
     for (int k = 0; k < FX_STRIPS; k++) {
         fx_set(k, &p);
         s_st[k].ch_amt = s_st[k].p.chorus;
@@ -182,7 +219,9 @@ void fx_set(int strip, const fx_params_t *p)
     if (strip == 0) {                       /* the reverb's own settings: Part A's */
         /* the tank goes round once in 21589 of Dattorro's samples (0.725 s), through the decay 4 times */
         float tt = p->rev_time_s < 0.1f ? 0.1f : p->rev_time_s;
-        float d = powf(10.0f, -3.0f * 0.7254f / (4.0f * tt));
+        if (p->rev_type >= 0 && p->rev_type < FX_REV_TYPES) s_rtype_want = p->rev_type;
+        const float size = s_rtype_want == FX_ROOM ? 0.5f : 1.0f;            /* (a smaller tank goes round sooner) */
+        float d = powf(10.0f, -3.0f * 0.7254f * size / (4.0f * tt));
         s_rdecay = d > 0.97f ? 0.97f : d;
         s_rdampa = lp_coef(p->rev_tone_hz, s_fs);
     }
@@ -303,39 +342,66 @@ void fx_process(const fx_in_t *in, int parts, float *L, float *R, int n)
         strip_run(t, &in[k], L, R, rev, false, n);
     }
 
-    /* ---- the reverb, shared */
-    const float lfo_inc = 1.0f / s_fs;                        /* the tank's slow movement: ~1 Hz */
+    /* ---- the reverb, shared. A change of type fades the reverb out, changes, and
+     * fades it back in over 50 ms (out over 8 ms first), so the tank's new shape never clicks. */
+    const float lfo_inc = s_rlfo_hz / s_fs;                   /* the tank's slow movement */
+    const bool changing = s_rtype_want != s_rtype;
+    const float rdown = 1.0f / (0.008f * s_fs), rup = 1.0f / (0.05f * s_fs);   /* out over 8 ms, in over 50 */
+    const float exc = s_exc * s_rexc;
     for (int i = 0; i < n; i++) {
         s_rlfo += lfo_inc;
         if (s_rlfo >= 1.0f) s_rlfo -= 1.0f;
         float m = sinf(TWO_PI_F * s_rlfo);
-        float v = lp1(&s_rbw, rev[i], s_rbwa);
-        v = allpass(&s_rin[0], v, 0.75f);
-        v = allpass(&s_rin[1], v, 0.75f);
-        v = allpass(&s_rin[2], v, 0.625f);
-        v = allpass(&s_rin[3], v, 0.625f);
+        float v = lp1(&s_rbw, rev[i], s_rbwa) + s_sh_back;   /* (the shimmer: last sample's, an octave up) */
+        push(&s_pre, v);
+        if (s_pre_d) v = tap(&s_pre, s_pre_d);                /* the hall's pre-delay */
+        v = allpass(&s_rin[0], v, s_rdiff1);
+        v = allpass(&s_rin[1], v, s_rdiff1);
+        v = allpass(&s_rin[2], v, s_rdiff2);
+        v = allpass(&s_rin[3], v, s_rdiff2);
         const float dec = s_rdecay;
-        float a = v + dec * tap(&s_rd2, s_rd2.len);           /* left half, fed by the right */
-        float b = v + dec * tap(&s_ld2, s_ld2.len);           /* right half, fed by the left */
-        a = allpass_mod(&s_lap1, a, -0.7f, s_lap1_d + s_exc * m);
-        b = allpass_mod(&s_rap1, b, -0.7f, s_rap1_d - s_exc * m);
+        float a = v + dec * tap(&s_rd2, s_z_rd2);             /* left half, fed by the right */
+        float b = v + dec * tap(&s_ld2, s_z_ld2);             /* right half, fed by the left */
+        a = allpass_mod(&s_lap1, a, -0.7f, s_lap1_d * s_rsize + exc * m);
+        b = allpass_mod(&s_rap1, b, -0.7f, s_rap1_d * s_rsize - exc * m);
         push(&s_ld1, a);
         push(&s_rd1, b);
-        a = lp1(&s_rdl, tap(&s_ld1, s_ld1.len), s_rdampa) * dec;
-        b = lp1(&s_rdr, tap(&s_rd1, s_rd1.len), s_rdampa) * dec;
-        a = allpass(&s_lap2, a, 0.5f);
-        b = allpass(&s_rap2, b, 0.5f);
+        a = lp1(&s_rdl, tap(&s_ld1, s_z_ld1), s_rdampa) * dec;
+        b = lp1(&s_rdr, tap(&s_rd1, s_z_rd1), s_rdampa) * dec;
+        a = allpass_d(&s_lap2, a, 0.5f, s_z_lap2);
+        b = allpass_d(&s_rap2, b, 0.5f, s_z_rap2);
         push(&s_ld2, a);
         push(&s_rd2, b);
-        float ol = tap(&s_rd1, s_tl[0]) + tap(&s_rd1, s_tl[1]) - tap(&s_rap2, s_tl[2]) + tap(&s_rd2, s_tl[3])
-                 - tap(&s_ld1, s_tl[4]) - tap(&s_lap2, s_tl[5]) - tap(&s_ld2, s_tl[6]);
-        float orr = tap(&s_ld1, s_tr[0]) + tap(&s_ld1, s_tr[1]) - tap(&s_lap2, s_tr[2]) + tap(&s_ld2, s_tr[3])
-                  - tap(&s_rd1, s_tr[4]) - tap(&s_rap2, s_tr[5]) - tap(&s_rd2, s_tr[6]);
-        L[i] = L[i] + 0.6f * ol;
-        R[i] = R[i] + 0.6f * orr;
+        float ol = tap(&s_rd1, s_ztl[0]) + tap(&s_rd1, s_ztl[1]) - tap(&s_rap2, s_ztl[2]) + tap(&s_rd2, s_ztl[3])
+                 - tap(&s_ld1, s_ztl[4]) - tap(&s_lap2, s_ztl[5]) - tap(&s_ld2, s_ztl[6]);
+        float orr = tap(&s_ld1, s_ztr[0]) + tap(&s_ld1, s_ztr[1]) - tap(&s_lap2, s_ztr[2]) + tap(&s_ld2, s_ztr[3])
+                  - tap(&s_rd1, s_ztr[4]) - tap(&s_rap2, s_ztr[5]) - tap(&s_rd2, s_ztr[6]);
+        if (s_sh_fb > 0.0f) {                                  /* the shimmer: two heads, each an octave up */
+            push(&s_sh, 0.5f * (ol + orr));
+            s_sh_ph += 1.0f / (float)SH_W;
+            if (s_sh_ph >= 1.0f) s_sh_ph -= 1.0f;
+            float p2 = s_sh_ph + 0.5f;
+            if (p2 >= 1.0f) p2 -= 1.0f;
+            const float w1 = 1.0f - fabsf(2.0f * s_sh_ph - 1.0f);    /* each head loudest half way, silent as it jumps */
+            float y = w1 * tapf(&s_sh, 1.0f + (float)SH_W * (1.0f - s_sh_ph))
+                    + (1.0f - w1) * tapf(&s_sh, 1.0f + (float)SH_W * (1.0f - p2));
+            y -= lp1(&s_sh_hp, y, 0.02f);                      /* no rumble (below ~150 Hz) ... */
+            y = lp1(&s_sh_lp, y, 0.45f);                       /* ... and not too glassy */
+            s_sh_back = s_sh_fb * y / (1.0f + fabsf(y));       /* (gently limited: it can't run away) */
+        } else s_sh_back = 0.0f;
+        if (changing) { s_rout -= rdown; if (s_rout < 0.0f) s_rout = 0.0f; }
+        else if (s_rout < 1.0f) { s_rout += rup; if (s_rout > 1.0f) s_rout = 1.0f; }
+        L[i] = L[i] + 0.6f * s_rout * ol;
+        R[i] = R[i] + 0.6f * s_rout * orr;
+    }
+    if (changing && s_rout <= 0.0f) {                         /* faded out: the new type */
+        rev_type(s_rtype_want);
+        s_sh_back = s_sh_hp = s_sh_lp = 0.0f;
     }
     /* keep the filters' states out of the denormal range in silence */
     if (fabsf(s_rdl) < 1e-20f) s_rdl = 0;
     if (fabsf(s_rdr) < 1e-20f) s_rdr = 0;
     if (fabsf(s_rbw) < 1e-20f) s_rbw = 0;
+    if (fabsf(s_sh_hp) < 1e-20f) s_sh_hp = 0;
+    if (fabsf(s_sh_lp) < 1e-20f) s_sh_lp = 0;
 }

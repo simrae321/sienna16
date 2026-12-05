@@ -23,6 +23,7 @@
 #include "loop_ui.h"
 #include "steps_ui.h"
 #include "looper.h"
+#include "fx.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -738,7 +739,8 @@ static void edit_open(lv_event_t *e)
  * The macros and effects, the same for every patch: sliders in three columns. The KeyLab's knobs
  * 1-9 move them too (the synth takes the knobs; this page follows). They're kept in NVS a few
  * seconds after the last change, and come back at start-up. */
-static lv_obj_t *s_fxpage, *s_fx_sl[SET_COUNT], *s_fx_val[SET_COUNT], *s_guard_sw;
+static lv_obj_t *s_fxpage, *s_fx_sl[SET_COUNT], *s_fx_val[SET_COUNT], *s_guard_sw, *s_sync_sw;
+static lv_obj_t *s_rtype_bt[FX_REV_TYPES];          /* the reverb's types */
 static unsigned s_fx_seen, s_fx_saved;
 static lv_timer_t *s_fx_timer;
 
@@ -773,6 +775,23 @@ static void fx_load(void) {}
 static void fx_show(int id)
 {
     if (!s_fxpage) return;
+    if (id == SET_REV_TYPE) {                       /* buttons: the type chosen lit */
+        for (int k = 0; k < FX_REV_TYPES; k++) {
+            if (!s_rtype_bt[k]) continue;
+            const bool on = synth_get(id) == k;
+            lv_obj_set_style_bg_color(s_rtype_bt[k], lv_color_hex(on ? C_ACCENT : C_KEY), 0);
+            lv_obj_set_style_text_color(s_rtype_bt[k], lv_color_hex(on ? 0x101418 : C_TEXT), 0);
+        }
+        return;
+    }
+    if (id == SET_DLY_SYNC) {
+        bool on = synth_get(id) != 0;
+        if (s_sync_sw && on != lv_obj_has_state(s_sync_sw, LV_STATE_CHECKED)) {
+            if (on) lv_obj_add_state(s_sync_sw, LV_STATE_CHECKED);
+            else lv_obj_remove_state(s_sync_sw, LV_STATE_CHECKED);
+        }
+        return;
+    }
     if (id == SET_CLICK_GUARD) {                    /* a switch, not a slider */
         bool on = synth_get(id) != 0;
         if (s_guard_sw && on != lv_obj_has_state(s_guard_sw, LV_STATE_CHECKED)) {
@@ -811,6 +830,8 @@ static void level_cb(lv_event_t *e)
 /* from refresh(): the knobs may have moved something; keep it a few seconds after the last change */
 static void fx_follow(void)
 {
+    static float tempo;                             /* (a synced delay's time follows the tempo) */
+    if (looper_tempo() != tempo) { tempo = looper_tempo(); fx_show(SET_DLY_TIME); }
     unsigned c = synth_settings_changed();
     if (c == s_fx_seen) return;
     s_fx_seen = c;
@@ -833,6 +854,17 @@ static void fx_slider_cb(lv_event_t *e)
     fx_show(id);
 }
 
+static void fx_rtype_cb(lv_event_t *e)
+{
+    synth_set(SET_REV_TYPE, (int)(intptr_t)lv_event_get_user_data(e));
+    fx_show(SET_REV_TYPE);
+}
+static void fx_sync_cb(lv_event_t *e)
+{
+    synth_set(SET_DLY_SYNC, lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED) ? 127 : 0);
+    fx_show(SET_DLY_TIME);
+}
+
 static void fx_guard_cb(lv_event_t *e)
 {
     synth_set(SET_CLICK_GUARD, lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED) ? 127 : 0);
@@ -851,7 +883,10 @@ static void fx_close(lv_event_t *e)
     if (!s_fxpage) return;
     lv_obj_delete(s_fxpage);
     s_fxpage = NULL;
-    s_guard_sw = NULL;
+    s_guard_sw = s_sync_sw = NULL;
+    memset(s_rtype_bt, 0, sizeof(s_rtype_bt));
+    memset(s_fx_val, 0, sizeof(s_fx_val));
+    memset(s_fx_sl, 0, sizeof(s_fx_sl));
 }
 
 /* which KeyLab control moves a setting: "K3" (knob 3), "F5" (fader 5), or "" */
@@ -918,19 +953,37 @@ static void fx_open(lv_event_t *e)
     fx_control(s_fxpage, SET_CHORUS, "Amount", c3, y0 + 30);
     fx_control(s_fxpage, SET_CHORUS_RATE, "Rate", c3, y0 + 30 + row);
     fx_heading(s_fxpage, c3, y0 + 30 + 2 * row + 8, "DELAY");
+    kit_text(s_fxpage, c3 + FX_W - 158, y0 + 30 + 2 * row + 8, &lv_font_montserrat_12, C_DIM, "SYNC TO TEMPO");
+    s_sync_sw = lv_switch_create(s_fxpage);         /* on: the time is a note at the loop's tempo */
+    lv_obj_set_pos(s_sync_sw, c3 + FX_W - 50, y0 + 30 + 2 * row + 2);
+    lv_obj_set_size(s_sync_sw, 50, 24);
+    lv_obj_set_style_bg_color(s_sync_sw, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_color(s_sync_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_ext_click_area(s_sync_sw, 12);
+    if (synth_get(SET_DLY_SYNC)) lv_obj_add_state(s_sync_sw, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(s_sync_sw, fx_sync_cb, LV_EVENT_VALUE_CHANGED, NULL);
     fx_control(s_fxpage, SET_DLY_LEVEL, "Level", c3, y0 + 30 + 2 * row + 38);
     fx_control(s_fxpage, SET_DLY_TIME, "Time", c3, y0 + 30 + 3 * row + 38);
     fx_control(s_fxpage, SET_DLY_FB, "Repeats", c3, y0 + 30 + 4 * row + 38);
     fx_heading(s_fxpage, c4, y0, "REVERB");
-    fx_control(s_fxpage, SET_REV_LEVEL, "Level", c4, y0 + 30);
-    fx_control(s_fxpage, SET_REV_TIME, "Time", c4, y0 + 30 + row);
-    fx_control(s_fxpage, SET_REV_TONE, "Tone", c4, y0 + 30 + 2 * row);
-    fx_heading(s_fxpage, c4, y0 + 30 + 3 * row + 8, "CLICK GUARD");
-    lv_obj_t *cg = kit_text(s_fxpage, c4, y0 + 30 + 3 * row + 38, &lv_font_montserrat_12, C_DIM,
+    for (int k = 0, x = c4; k < FX_REV_TYPES; k++) {    /* its types: one lit */
+        static const char *const names[FX_REV_TYPES] = { "Room", "Plate", "Hall", "Shimmer" };
+        static const int w[FX_REV_TYPES] = { 50, 50, 44, 70 };   /* (226 with the gaps) */
+        s_rtype_bt[k] = kit_button(s_fxpage, x, y0 + 28, w[k], 32, names[k], fx_rtype_cb, (void *)(intptr_t)k);
+        x += w[k] + 4;
+        lv_obj_set_style_text_font(lv_obj_get_child(s_rtype_bt[k], 0), &lv_font_montserrat_12, 0);
+    }
+    fx_show(SET_REV_TYPE);
+    const int yr = y0 + 40;                         /* (the rest of the column, below the types) */
+    fx_control(s_fxpage, SET_REV_LEVEL, "Level", c4, yr + 30);
+    fx_control(s_fxpage, SET_REV_TIME, "Time", c4, yr + 30 + row);
+    fx_control(s_fxpage, SET_REV_TONE, "Tone", c4, yr + 30 + 2 * row);
+    fx_heading(s_fxpage, c4, yr + 30 + 3 * row + 8, "CLICK GUARD");
+    lv_obj_t *cg = kit_text(s_fxpage, c4, yr + 30 + 3 * row + 38, &lv_font_montserrat_12, C_DIM,
                         "Notes start and stop\nover at least 3 ms");
     lv_obj_set_style_text_line_space(cg, 4, 0);
     s_guard_sw = lv_switch_create(s_fxpage);
-    lv_obj_set_pos(s_guard_sw, c4 + FX_W - 64, y0 + 30 + 3 * row + 38);
+    lv_obj_set_pos(s_guard_sw, c4 + FX_W - 64, yr + 30 + 3 * row + 38);
     lv_obj_set_size(s_guard_sw, 64, 34);
     lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_LINE), 0);
     lv_obj_set_style_bg_color(s_guard_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
