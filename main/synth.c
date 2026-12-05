@@ -15,6 +15,7 @@
 #include "mixfx.h"
 #include "analog.h"
 #include "arp.h"
+#include "drums.h"
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -143,6 +144,7 @@ static const set_def_t s_def[SET_COUNT] = {
     [SET_ARP_OCT]     = { "Octaves",        0, 1 },
     [SET_ARP_GATE]    = { "Note length",    0, 50 },
     [SET_ARP_LATCH]   = { "Latch",          0, 0 },
+    [SET_LVL_DRUMS]   = { "Drums level",    0, 100 },   /* 0 dB */
 };
 static volatile uint8_t s_set[SET_COUNT];
 static volatile unsigned s_set_changes;
@@ -291,7 +293,7 @@ void synth_set_text(int id, char *b, int cap)
     case SET_REV_TIME: snprintf(b, (size_t)cap, "%.1f s", (double)expo(id, 0.3f, 10.0f)); break;
     case SET_REV_TONE: snprintf(b, (size_t)cap, "%.1f kHz", (double)(expo(id, 1200.0f, 12000.0f) / 1000.0f)); break;
     case SET_CLICK_GUARD: snprintf(b, (size_t)cap, "%s", s_set[id] ? "on" : "off"); break;
-    case SET_LVL_KEYS: case SET_LVL_LOOP: case SET_LVL_STEPS: {
+    case SET_LVL_KEYS: case SET_LVL_LOOP: case SET_LVL_STEPS: case SET_LVL_DRUMS: {
         const float db = 20.0f * log10f(part_gain(id) + 1e-9f);
         if (s_set[id] == 0) snprintf(b, (size_t)cap, "off");
         else if (db > -0.5f && db < 0.5f) snprintf(b, (size_t)cap, "0 dB");
@@ -413,6 +415,7 @@ void synth_init(float fs)
     looper_init(fs);
     steps_init();
     arp_init(fs);
+    drum_init(fs);
     s_rate = fs;
     memset(s_v, 0, sizeof(s_v));
     for (int i = 0; i < SYNTH_VOICES; i++) an_voice_init(&s_v[i].a, i);
@@ -733,7 +736,11 @@ static void handle_part(int pt, const midi_msg_t *m)
 }
 
 /* what the loop and the steps play: their own parts */
-static void handle_loop(const midi_msg_t *m) { handle_part(SYNTH_LOOP, m); }
+static void handle_loop(const midi_msg_t *m)
+{
+    if (MIDI_CHAN(m) == LOOP_DRUM_CHANNEL) { drum_midi(m->status, m->d1, m->d2); return; }   /* a drum hit the loop recorded */
+    handle_part(SYNTH_LOOP, m);
+}
 static void handle_steps(const midi_msg_t *m) { handle_part(SYNTH_STEPS, m); }
 
 /* The keyboard: the Keys part, or the Loop part while the loop counts in or records (so what you
@@ -928,7 +935,9 @@ void synth_render(float *L, float *R, int n)
     }
     while (s_qr != __atomic_load_n(&s_qw, __ATOMIC_ACQUIRE)) {
         const midi_msg_t *m = &s_q[s_qr & (QLEN - 1)];
-        if (m->cable == 0 && !steps_input(m))           /* not the KeyLab's DAW port, nor a key transposing the steps */
+        if (m->cable == 0 && drum_midi(m->status, m->d1, m->d2))   /* the pads, on channel 10: the drums' */
+            looper_input(m);                            /* (recorded, if the loop is recording) */
+        else if (m->cable == 0 && !steps_input(m))      /* not the KeyLab's DAW port, nor a key transposing the steps */
             arp_input(m, keys_out);                     /* (through the arpeggiator: when it's on, it plays the keys) */
         __atomic_store_n(&s_qr, s_qr + 1, __ATOMIC_RELEASE);
     }
@@ -1034,6 +1043,11 @@ void synth_render(float *L, float *R, int n)
         fx_process(&in, 1, L + k, R + k, FM_BLOCK);     /* chorus, delay, reverb: stereo out */
     }
     for (int i = 0; i < SYNTH_VOICES; i++) active += v_active(&s_v[i]);
+    /* the drums, after the effects (dry, centred, as on Amber 16), at their level and the volume's, then
+     * through the limiter with the rest. Amber's drums against Amber's voices: Sienna's voices are made
+     * 0.34 as loud, so its drums are too. */
+    drum_set_gain(0.34f * master_gain(s_master) / master_gain(100) * part_gain(SET_LVL_DRUMS));
+    drum_render_add(L, R, n);
     limit(L, R, n > LIM_MAX_BLOCK ? LIM_MAX_BLOCK : n);
     looper_click(L, R, n);                              /* the metronome, after the limiter: it never ducks the music */
     s_active = active;

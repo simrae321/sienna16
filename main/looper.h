@@ -23,6 +23,7 @@
 #include "midi.h"
 
 #define LOOP_PPQ 480                    /* ticks to a beat (a quarter note) */
+#define LOOP_DRUM_CHANNEL 9             /* drum hits (drums.h's channel 10): recorded as they come, played back as they went */
 #define LOOP_EVENTS 4096                /* notes on and off, pedal, bend and wheel moves */
 
 typedef enum { LOOP_STOPPED, LOOP_COUNT_IN, LOOP_RECORDING, LOOP_PLAYING, LOOP_OVERDUB } loop_state_t;
@@ -30,7 +31,7 @@ typedef enum { LOOP_STOPPED, LOOP_COUNT_IN, LOOP_RECORDING, LOOP_PLAYING, LOOP_O
 typedef struct {
     uint32_t tick;                      /* from the start of the loop */
     uint8_t pass;                       /* which recording it came from (1, 2 ...), for undo */
-    uint8_t status, d1, d2;             /* the MIDI message (channel 1) */
+    uint8_t status, d1, d2;             /* the MIDI message (channel 1; a drum hit on channel 10) */
 } loop_event_t;
 
 typedef struct {

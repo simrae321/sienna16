@@ -114,7 +114,7 @@ static void roll_draw(void)
     }
     int lo = 127, hi = 0;                       /* the notes' range, at least an octave */
     for (int i = 0; i < n; i++)
-        if ((s_copy[i].status & 0xF0) == MIDI_NOTE_ON && s_copy[i].d2) {
+        if ((s_copy[i].status & 0xF0) == MIDI_NOTE_ON && s_copy[i].d2 && (s_copy[i].status & 0x0F) != LOOP_DRUM_CHANNEL) {
             if (s_copy[i].d1 < lo) lo = s_copy[i].d1;
             if (s_copy[i].d1 > hi) hi = s_copy[i].d1;
         }
@@ -128,6 +128,7 @@ static void roll_draw(void)
         for (int pass = 0; pass < 2; pass++)    /* twice round: a note on near the end, off after the top */
             for (int i = 0; i < n; i++) {
                 const loop_event_t *e = &s_copy[i];
+                if ((e->status & 0x0F) == LOOP_DRUM_CHANNEL) continue;   /* (the drums: below) */
                 const int t = e->status & 0xF0, k = e->d1 & 127;
                 if (t == MIDI_NOTE_ON && e->d2) { if (pass == 0) { start[k] = (int32_t)e->tick; vel[k] = e->d2; } }
                 else if ((t == MIDI_NOTE_OFF || t == MIDI_NOTE_ON) && start[k] >= 0) {
@@ -154,6 +155,16 @@ static void roll_draw(void)
                 }
             }
     }
+    d.bg_color = lv_color_hex(C_OK);                /* the drum hits: short marks along the bottom */
+    for (int i = 0; i < n; i++) {
+        const loop_event_t *e = &s_copy[i];
+        if ((e->status & 0x0F) != LOOP_DRUM_CHANNEL) continue;
+        const int x = (int)((int64_t)e->tick * ROLL_W / len);
+        d.bg_opa = (lv_opa_t)(120 + e->d2);
+        lv_area_t a = { x, ROLL_H - 8, x + 2, ROLL_H - 1 };
+        lv_draw_rect(&layer, &d, &a);
+    }
+    d.bg_opa = LV_OPA_COVER;
     lv_canvas_finish_layer(s_roll, &layer);
 }
 

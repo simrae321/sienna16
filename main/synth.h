@@ -80,6 +80,7 @@ enum {
     SET_ARP_OCT,                                    /* octaves, 1..4 */
     SET_ARP_GATE,                                   /* note length, 10..100 (%) */
     SET_ARP_LATCH,                                  /* on (not 0) or off */
+    SET_LVL_DRUMS,                                  /* the drums' level (drums.h): 100 is 0 dB */
     SET_COUNT
 };
 void synth_set(int id, int v);
