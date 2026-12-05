@@ -6,6 +6,7 @@
  *      ../main/patches.c ../main/fm.c -lm -o syx_test && ./syx_test */
 #include "syx.h"
 #include "bank.h"
+#include "analog.h"
 #include "patches.h"
 #include "sd.h"
 #include <stdio.h>
@@ -134,20 +135,35 @@ int main(void)
     int n = bank_scan(msg, sizeof(msg));
     printf("scan: %s\n", msg);
     for (int i = 0; i < bank_count(); i++) printf("  %d  %-20s %s\n", i, bank_name(i), bank_path(i));
-    CHECK(n == 4 && bank_count() == 5);
-    CHECK(!strcmp(bank_name(0), "Built-in"));
-    CHECK(!strcmp(bank_name(1), "brass") && !strcmp(bank_name(2), "ROM1A"));
-    CHECK(!strcmp(bank_name(3), "strings/Analog") && !strcmp(bank_name(4), "strings/broken"));
-    CHECK(bank_find("sienna/brass.SYX") == 1 && bank_find("ROM1A.syx") == 2 && bank_find("gone.syx") == -1 && bank_find("") == 0);
+    CHECK(n == 4 && bank_count() == 6);                          /* (two built in: FM and analogue) */
+    CHECK(!strcmp(bank_name(0), "Built-in") && !strcmp(bank_name(1), "Analogue"));
+    CHECK(!strcmp(bank_name(2), "brass") && !strcmp(bank_name(3), "ROM1A"));
+    CHECK(!strcmp(bank_name(4), "strings/Analog") && !strcmp(bank_name(5), "strings/broken"));
+    CHECK(bank_find("sienna/brass.SYX") == 2 && bank_find("ROM1A.syx") == 3 && bank_find("gone.syx") == -1 && bank_find("") == 0);
+    CHECK(bank_find(bank_path(BANK_ANALOGUE)) == BANK_ANALOGUE && bank_path(BANK_ANALOGUE)[0]);
 
     static bank_t b;
     CHECK(bank_load(0, &b) && b.voices == patches_count());
-    CHECK(bank_load(1, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)) && !b.problem[0]);
-    CHECK(bank_load(3, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)));
-    CHECK(!bank_load(4, &b) && b.voices == 0);
+    CHECK(bank_load(BANK_ANALOGUE, &b) && b.voices == 32);       /* Amber 16's sounds: analogue, named */
+    {
+        int an = 0;
+        char nm[AN_NAME_LEN + 1];
+        for (int k = 0; k < b.voices; k++) an += an_patch_is(b.voice[k]);
+        fm_patch_name(b.voice[0], nm, sizeof nm);
+        printf("analogue bank: %d of %d analogue, the first \"%s\"\n", an, b.voices, nm);
+        CHECK(an == 32 && !strcmp(nm, "Warm Saw"));
+        fm_patch_name(b.voice[10], nm, sizeof nm);
+        CHECK(!strcmp(nm, "Breathy Flute"));
+        char m[80];
+        CHECK(!bank_save_voice(BANK_USER_PATH, 0, b.voice[0], m, sizeof m));   /* not into a DX7 bank */
+        for (int k = 0; k < 32; k++) CHECK(!an_patch_is(V[k]));           /* and no DX7 voice looks like one */
+    }
+    CHECK(bank_load(2, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)) && !b.problem[0]);
+    CHECK(bank_load(4, &b) && b.voices == 32 && !memcmp(b.voice, V, sizeof(V)));
+    CHECK(!bank_load(5, &b) && b.voices == 0);
     printf("broken bank: %s\n", b.problem);
     remove(SD_ROOT "/ROM1A.syx");                                /* gone since the scan */
-    CHECK(!bank_load(2, &b));
+    CHECK(!bank_load(3, &b));
     printf("missing bank: %s\n", b.problem);
     /* ---- folders of single voices: one bank per folder, 32 at a time, voices sorted by file */
     if (system("rm -rf " SD_ROOT " && mkdir -p " SD_ROOT "/sienna/Organ " SD_ROOT "/sienna/Piano")) printf("FAIL: folders\n");
@@ -173,9 +189,9 @@ int main(void)
     n = bank_scan(msg, sizeof(msg));
     printf("scan with folders: %s\n", msg);
     for (int i = 0; i < bank_count(); i++) printf("  %d  %-20s %s\n", i, bank_name(i), bank_path(i));
-    CHECK(bank_count() == 7);
+    CHECK(bank_count() == 8);
     int org = -1, full = -1, p1 = -1, p2 = -1, sv = -1, top = -1;
-    for (int i = 1; i < bank_count(); i++) {
+    for (int i = 2; i < bank_count(); i++) {
         if (!strcmp(bank_name(i), "Organ")) org = i;
         if (!strcmp(bank_name(i), "Organ/Full bank")) full = i;
         if (!strcmp(bank_name(i), "Piano (1)")) p1 = i;
@@ -224,7 +240,7 @@ int main(void)
     }
 
     s_card = false;
-    CHECK(bank_scan(msg, sizeof(msg)) == 0 && bank_count() == 1);
+    CHECK(bank_scan(msg, sizeof(msg)) == 0 && bank_count() == 2);
     printf("no card: %s\n", msg);
     if (system("rm -rf " SD_ROOT)) printf("(couldn't tidy up)\n");
 

@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /*
- * The synth, as the audio task sees it: 16 FM voices (fm.c) behind a queue for the keyboard.
+ * The synth, as the audio task sees it: 16 voices, each playing an FM sound (fm.c) or an analogue one
+ * (analog.c), behind a queue for the keyboard.
  *
  *   synth_midi()          the keyboard's messages (from the USB task)
  *   synth_set_patch()     the sound to play (from the screen's task)

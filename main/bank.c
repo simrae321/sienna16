@@ -5,6 +5,7 @@
 /* The patch banks: see bank.h. */
 #include "bank.h"
 #include "patches.h"
+#include "analog.h"
 #include "sd.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,14 +147,25 @@ int bank_scan(char *msg, int cap)
     return s_n;
 }
 
-int bank_count(void) { return 1 + s_n; }
-const char *bank_name(int i) { return i <= 0 || i > s_n ? "Built-in" : s_files[i - 1].name; }
-const char *bank_path(int i) { return i <= 0 || i > s_n ? "" : s_files[i - 1].path; }
+/* The banks: the built-in FM sounds (0), the built-in analogue sounds (1, BANK_ANALOGUE), then the card's */
+#define BUILT_IN 2
+int bank_count(void) { return BUILT_IN + s_n; }
+const char *bank_name(int i)
+{
+    if (i == BANK_ANALOGUE) return "Analogue";
+    return i <= 0 || i >= BUILT_IN + s_n ? "Built-in" : s_files[i - BUILT_IN].name;
+}
+const char *bank_path(int i)
+{
+    if (i == BANK_ANALOGUE) return BANK_ANALOGUE_PATH;
+    return i <= 0 || i >= BUILT_IN + s_n ? "" : s_files[i - BUILT_IN].path;
+}
 
 int bank_find(const char *path)
 {
     if (!path || !path[0]) return 0;
-    for (int i = 0; i < s_n; i++) if (!strcmp(s_files[i].path, path)) return i + 1;
+    if (!strcmp(path, BANK_ANALOGUE_PATH)) return BANK_ANALOGUE;
+    for (int i = 0; i < s_n; i++) if (!strcmp(s_files[i].path, path)) return i + BUILT_IN;
     return -1;
 }
 
@@ -217,7 +229,16 @@ static bool load_folder(const entry_t *en, bank_t *b)
 bool bank_load(int i, bank_t *b)
 {
     memset(b, 0, sizeof(*b));
-    if (i <= 0 || i > s_n) {                    /* the built-in sounds */
+    if (i == BANK_ANALOGUE) {                   /* Amber 16's sounds (analog.h) */
+        int n = an_factory_count();
+        if (n > SYX_BANK_VOICES) n = SYX_BANK_VOICES;
+        for (int k = 0; k < n; k++) an_factory_get(k, b->voice[k], FM_VOICE_SIZE);
+        b->voices = n;
+        b->info.kind = SYX_BANK;
+        b->info.checksum_ok = true;
+        return true;
+    }
+    if (i <= 0 || i >= BUILT_IN + s_n) {        /* the built-in sounds */
         int n = patches_count();
         if (n > SYX_BANK_VOICES) n = SYX_BANK_VOICES;
         for (int k = 0; k < n; k++) patches_get(k, b->voice[k]);
@@ -226,7 +247,7 @@ bool bank_load(int i, bank_t *b)
         b->info.checksum_ok = true;
         return true;
     }
-    const entry_t *en = &s_files[i - 1];
+    const entry_t *en = &s_files[i - BUILT_IN];
     if (en->folder) return load_folder(en, b);
     const char *path = en->path;
     char msg[48];
@@ -262,6 +283,7 @@ bool bank_read_path(const char *path, bank_t *b)
 bool bank_save_voice(const char *path, int slot, const uint8_t *voice, char *msg, int cap)
 {
     if (slot < 0 || slot >= SYX_BANK_VOICES) { snprintf(msg, (size_t)cap, "No such slot"); return false; }
+    if (an_patch_is(voice)) { snprintf(msg, (size_t)cap, "An analogue sound can't go in a DX7 bank"); return false; }
     static bank_t b;                            /* (static: 5 KB) */
     if (!bank_read_path(path, &b) || b.voices != SYX_BANK_VOICES) {
         if (b.info.kind == SYX_BAD && b.problem[0] && strcmp(b.problem, "Not there yet")) {
