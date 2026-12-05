@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 S. Rae
 # SPDX-License-Identifier: Apache-2.0
 idf_component_register(
-    SRCS "main.c" "board.c" "lv_mem_psram.c" "usb_core.c" "usb_midi.c" "synth.c" "fm.c" "patches.c" "syx.c" "bank.c" "fx.c" "looper.c" "steps.c" "sd.c" "audio_out.c" "ui.c" "ui_kit.c" "editor.c" "loop_ui.c" "steps_ui.c"
+    SRCS "main.c" "board.c" "lv_mem_psram.c" "usb_core.c" "usb_midi.c" "synth.c" "fm.c" "patches.c" "syx.c" "bank.c" "fx.c" "looper.c" "steps.c" "filter.c" "sd.c" "audio_out.c" "ui.c" "ui_kit.c" "editor.c" "loop_ui.c" "steps_ui.c" "filter_ui.c"
     INCLUDE_DIRS "."
 )
 

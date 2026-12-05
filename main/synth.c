@@ -11,6 +11,7 @@
 #include "fx.h"
 #include "looper.h"
 #include "steps.h"
+#include "filter.h"
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -47,10 +48,29 @@ static volatile uint32_t s_eqw, s_eqr;
 
 typedef struct {
     fm_voice_t fm;
+    filt_voice_t filt;                                  /* its filter (filter.h), with its part's settings */
     int part;
     bool sus;                                           /* the key is up, but the pedal holds it */
     uint32_t age;                                       /* when it started, or was let go */
 } voice_t;
+
+/* each part's filter settings (filter.h): written by the screen, read a block at a time */
+static uint8_t s_filt[SYNTH_PARTS][FP_COUNT];
+static volatile unsigned s_filt_changes;
+void synth_filter_set(int part, int p, int v)
+{
+    if (part < 0 || part >= SYNTH_PARTS || p < 0 || p >= FP_COUNT) return;
+    const int max = p == FP_TYPE ? FILT_TYPES - 1 : 127;
+    v = v < 0 ? 0 : v > max ? max : v;
+    if (s_filt[part][p] == v) return;
+    s_filt[part][p] = (uint8_t)v;
+    s_filt_changes++;
+}
+int synth_filter_get(int part, int p)
+{
+    return part >= 0 && part < SYNTH_PARTS && p >= 0 && p < FP_COUNT ? s_filt[part][p] : 0;
+}
+unsigned synth_filter_changes(void) { return s_filt_changes; }
 
 static voice_t s_v[SYNTH_VOICES];
 static volatile int s_master = 100;
@@ -307,6 +327,9 @@ void synth_init(float fs)
     static bool helper;                                 /* (once: the helper task lives on) */
     if (!helper) { helper_create(); helper = true; }
     fm_init(fs);
+    filter_init(fs);
+    for (int pt = 0; pt < SYNTH_PARTS; pt++) memcpy(s_filt[pt], FILT_DEFAULTS, FP_COUNT);
+    s_filt_changes++;
     looper_init(fs);
     steps_init();
     s_rate = fs;
@@ -427,6 +450,7 @@ static void note_on(int pt, int note, int vel)
 {
     voice_t *v = pick_voice(pt, note);
     if (v->fm.active && v->fm.patch != SLOT(pt)) v->fm.active = false;   /* taken from another sound: start afresh */
+    filter_note_on(&v->filt, note, vel, v->fm.active && v->fm.note == note);   /* (the same note again: its filter carries on) */
     v->part = pt;
     v->fm.lfo = &s_part[pt].lfo;
     fm_voice_on(&v->fm, SLOT(pt), note, vel);
@@ -440,6 +464,7 @@ static void release(voice_t *v)
     v->sus = false;
     v->age = s_clock;
     fm_voice_off(&v->fm);
+    filter_note_off(&v->filt);
 }
 
 static void note_off(int pt, int note)
@@ -594,12 +619,14 @@ float synth_limiting(void)
 #define SUBS_MAX (SYNTH_MAX_BLOCK / FM_BLOCK)
 typedef struct {
     fm_scratch_t w;                                     /* the engine's working space */
+    float one[FM_BLOCK];                                /* a voice on its own, for its filter */
     unsigned used;                                      /* the parts with voices in m, l and r */
     float m[SYNTH_PARTS][SYNTH_MAX_BLOCK], l[SYNTH_PARTS][SYNTH_MAX_BLOCK], r[SYNTH_PARTS][SYNTH_MAX_BLOCK];
 } render_ctx_t;
 static render_ctx_t s_ctx[2];                           /* [0] the audio task's, [1] the helper's */
 static struct {
     fm_lfo_t (*snap)[SUBS_MAX];                         /* each part's LFO for each 32 samples */
+    uint8_t filt[SYNTH_PARTS][FP_COUNT];                /* each part's filter settings, for this block */
     int subs, nb;
     uint8_t a[SYNTH_VOICES], b[SYNTH_VOICES];           /* the voices for the audio task, and for the helper */
 } s_job;
@@ -617,10 +644,23 @@ static void render_voices(render_ctx_t *x, const uint8_t *list, int count)
             memset(x->r[pt], 0, sizeof(x->r[pt]));
         }
         const float *g = s_pan[v->fm.note & 127];       /* (placed by its key: the stereo spread) */
+        const uint8_t *fp = s_job.filt[pt];
         for (int sb = 0; sb < s_job.subs; sb++) {
             v->fm.lfo = &s_job.snap[pt][sb];            /* its part's LFO as it was for these 32 samples */
-            fm_voice_render_with(&v->fm, &x->w, x->m[pt] + sb * FM_BLOCK, x->l[pt] + sb * FM_BLOCK,
-                                 x->r[pt] + sb * FM_BLOCK, g[0], g[1]);
+            float *m = x->m[pt] + sb * FM_BLOCK, *l = x->l[pt] + sb * FM_BLOCK, *r = x->r[pt] + sb * FM_BLOCK;
+            if (fp[FP_TYPE] == FILT_OFF) {              /* no filter: straight into the mixes, as ever */
+                fm_voice_render_with(&v->fm, &x->w, m, l, r, g[0], g[1]);
+                continue;
+            }
+            memset(x->one, 0, sizeof(x->one));          /* the voice alone, through its filter, then placed */
+            if (!fm_voice_render_with(&v->fm, &x->w, x->one, NULL, NULL, 0, 0)) continue;
+            filter_run(&v->filt, fp, x->one, FM_BLOCK);
+            for (int i = 0; i < FM_BLOCK; i++) {
+                const float y = x->one[i];
+                m[i] += y;
+                l[i] += g[0] * y;
+                r[i] += g[1] * y;
+            }
         }
         v->fm.lfo = &s_part[pt].lfo;                    /* (back to the live one: a new note may restart it) */
     }
@@ -696,6 +736,7 @@ void synth_render(float *L, float *R, int n)
         for (int pt = 0; pt < SYNTH_PARTS; pt++) { fm_lfo_block_of(&s_part[pt].lfo); snap[pt][sb] = s_part[pt].lfo; }
     s_job.snap = snap;
     s_job.subs = subs;
+    memcpy(s_job.filt, s_filt, sizeof(s_filt));        /* (the same settings on both cores for the whole block) */
     int nb = 0, na = 0;
     for (int i = 0; i < SYNTH_VOICES; i++)              /* the sounding voices, shared out alternately */
         if (s_v[i].fm.active) { if ((na + nb) & 1) s_job.b[nb++] = (uint8_t)i; else s_job.a[na++] = (uint8_t)i; }
