@@ -30,6 +30,7 @@
 #include "analog_ui.h"
 #include "pluck.h"
 #include "pluck_ui.h"
+#include "chordmem.h"
 #include "soundfx.h"
 #include "arp_ui.h"
 #include <stdlib.h>
@@ -768,6 +769,74 @@ static void edit_saved(const char *path, int slot)
     show_patch();
 }
 
+/* ------------------------------------------------------------ chord memory (chordmem.h)
+ * Chord: holding two or more keys, it learns them and turns on; then every key plays that chord.
+ * With no keys down it turns the chord off and on again. The chord is kept in NVS. */
+static lv_obj_t *s_chord_btn, *s_chord_lbl;
+#ifdef ESP_PLATFORM
+static void chord_save(void)
+{
+    uint8_t b[2 + CHORDMEM_MAX];
+    bool on;
+    b[0] = (uint8_t)chordmem_get((int8_t *)(b + 2), &on);
+    b[1] = on;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "chord", b, sizeof(b));
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void chord_load(void)
+{
+    uint8_t b[2 + CHORDMEM_MAX];
+    size_t n = sizeof(b);
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_blob(h, "chord", b, &n) == ESP_OK && n == sizeof(b) && b[0] >= 2 && b[0] <= CHORDMEM_MAX)
+        chordmem_set((const int8_t *)(b + 2), b[0], b[1] != 0);
+    nvs_close(h);
+}
+#else
+static void chord_save(void) {}
+static void chord_load(void) {}
+#endif
+static void chord_show(void)
+{
+    static int shown = -2;
+    int8_t iv[CHORDMEM_MAX];
+    bool on;
+    const int n = chordmem_get(iv, &on);
+    const int key = n * 2 + on;
+    if (!s_chord_btn || key == shown) return;
+    shown = key;
+    char b[24];
+    const char *nm = chordmem_name(iv, n);
+    if (n < 2) snprintf(b, sizeof(b), "Chord");
+    else if (nm[0]) snprintf(b, sizeof(b), "Chord %s", nm);
+    else snprintf(b, sizeof(b), "Chord (%d)", n);
+    lv_label_set_text(s_chord_lbl, b);
+    lv_obj_set_style_bg_color(s_chord_btn, lv_color_hex(on ? C_ACCENT : C_KEY), 0);
+    lv_obj_set_style_text_color(s_chord_lbl, lv_color_hex(on ? C_BG : C_TEXT), 0);
+}
+static void chord_cb(lv_event_t *e)
+{
+    (void)e;
+    uint8_t vel[128];
+    LOCK();
+    memcpy(vel, s_m.vel, sizeof(vel));
+    UNLOCK();
+    if (!chordmem_learn(vel)) {                     /* no chord held: on and off, if there's one */
+        bool on;
+        if (chordmem_get(NULL, &on) >= 2) chordmem_set(NULL, 0, !on);
+        else {
+            lv_label_set_text(s_palg, "Hold a chord, then tap Chord");
+            lv_obj_set_style_text_color(s_palg, lv_color_hex(C_ACCENT), 0);
+        }
+    }
+    chord_save();
+    chord_show();
+}
+
 static void edit_open(lv_event_t *e)
 {
     (void)e;
@@ -1266,6 +1335,7 @@ static void refresh(lv_timer_t *t)
         if (s_up[p].waiting) s_up[p].waiting = !synth_set_patch_part(p, s_up[p].voice);
     anedit_tick();                                  /* the analogue editor: a whole sound still to hand over */
     pkedit_tick();                                  /* (and the strings editor) */
+    chord_show();
     fx_follow();                                    /* the knobs, and keeping the effects */
     strip_fade();
     loop_ui_tick();                                 /* the loop: its button, its page, its settings */
@@ -1416,17 +1486,17 @@ void ui_start(void)
     lv_obj_t *n = kit_text(scr, 16, 14, &lv_font_montserrat_28, C_ACCENT, "SIENNA 16");
     lv_obj_set_style_text_letter_space(n, 3, 0);
     char b[64];
-    snprintf(b, sizeof(b), "version %s", APP_VERSION());
-    lv_obj_t *v = kit_text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
-    lv_obj_set_width(v, 1008);
-    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    /* the top bar: Filter, Arp, Steps, Loop, Edit, Effects */
+    /* the top bar: Filter, Arp, Steps, Loop, Edit, Effects, Chord (the version: at the bottom) */
     filter_ui_button(scr, 204, 10, 104, 44);
     arp_ui_button(scr, 204 + 112, 10, 104, 44);
     steps_ui_button(scr, 204 + 2 * 112, 10, 104, 44);
     loop_ui_button(scr, 204 + 3 * 112, 10, 104, 44);
     kit_button(scr, 204 + 4 * 112, 10, 104, 44, "Edit", edit_open, NULL);
     kit_button(scr, 204 + 5 * 112, 10, 124, 44, "Effects", fx_open, NULL);
+    s_chord_btn = kit_button(scr, 896, 10, 116, 44, "Chord", chord_cb, NULL);
+    s_chord_lbl = lv_obj_get_child(s_chord_btn, 0);
+    chord_load();
+    chord_show();
 
     /* what's connected */
     panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);
@@ -1526,7 +1596,8 @@ void ui_start(void)
 
     /* bottom: how the sound is doing, each figure in its own place */
     kit_box(scr, 12, 540, 1000, 1, C_LINE);
-    kit_text(scr, 16, 556, &lv_font_montserrat_16, C_DIM, "Sienna 16  |  S. Rae 2026");
+    snprintf(b, sizeof(b), "Sienna 16  |  S. Rae 2026  |  version %s", APP_VERSION());
+    kit_text(scr, 16, 556, &lv_font_montserrat_16, C_DIM, b);
     for (int i = 0; i < ST_N; i++) {
         s_stat[i] = kit_text(scr, s_stat_x[i], 556, &lv_font_montserrat_16, C_DIM, "");
         lv_obj_set_width(s_stat[i], s_stat_w[i]);
