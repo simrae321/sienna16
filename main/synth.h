@@ -72,6 +72,9 @@ enum {
     SET_LVL_KEYS, SET_LVL_LOOP, SET_LVL_STEPS,      /* the parts' levels (in part order): 100 is 0 dB */
     SET_REV_TYPE,                                   /* the reverb's type: FX_ROOM .. FX_SHIMMER (fx.h), not 0..127 */
     SET_DLY_SYNC,                                   /* on (not 0): the delay time is a note at the loop's tempo */
+    SET_COL_TYPE, SET_COL_AMOUNT, SET_COL_TONE,     /* colour (mixfx.h): its type (COL_*, not 0..127), amount, tone */
+    SET_MOT_TYPE, SET_MOT_RATE, SET_MOT_DEPTH,      /* motion: its type (MOT_*), rate, depth */
+    SET_ROT_FAST,                                   /* the rotary fast (not 0) or slow */
     SET_COUNT
 };
 void synth_set(int id, int v);

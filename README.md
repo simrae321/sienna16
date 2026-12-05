@@ -77,24 +77,26 @@ algorithms, feedback) and writes `patches.wav`, a demo of the built-in sounds.
 
 ```
 cd test
-cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c -lm -o fm_test
+cc -O2 -I../main fm_test.c ../main/fm.c ../main/patches.c ../main/synth.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fm_test
 ./fm_test
-cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c -lm -o synth_test
+cc -O2 -I../main synth_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o synth_test
 ./synth_test
-cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c -lm -o fx_test
+cc -O2 -I../main fx_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o fx_test
 ./fx_test
 cc -O2 -I../main looper_test.c ../main/looper.c -lm -o looper_test
 ./looper_test
 cc -O2 -I../main steps_test.c ../main/steps.c ../main/looper.c -lm -o steps_test
 ./steps_test
-cc -O2 -I../main parts_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c -lm -o parts_test
+cc -O2 -I../main parts_test.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o parts_test
 ./parts_test
-cc -O2 -I../main reverb_test.c ../main/fx.c ../main/synth.c ../main/fm.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c -lm -o reverb_test
+cc -O2 -I../main reverb_test.c ../main/fx.c ../main/synth.c ../main/fm.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o reverb_test
 ./reverb_test
-cc -O2 -I../main waves_test.c ../main/fm.c ../main/syx.c ../main/synth.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c -lm -o waves_test
+cc -O2 -I../main waves_test.c ../main/fm.c ../main/syx.c ../main/synth.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o waves_test
 ./waves_test
-cc -O2 -I../main filter_test.c ../main/filter.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c -lm -o filter_test
+cc -O2 -I../main filter_test.c ../main/filter.c ../main/synth.c ../main/fm.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/mixfx.c -lm -o filter_test
 ./filter_test
+cc -O2 -I../main mixfx_test.c ../main/mixfx.c -lm -o mixfx_test
+./mixfx_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sd"' syx_test.c ../main/syx.c ../main/bank.c ../main/patches.c ../main/fm.c -lm -o syx_test
 ./syx_test
 ```
