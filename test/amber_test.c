@@ -60,7 +60,7 @@ int main(void)
     bank_scan(msg, sizeof msg);
     for (int i = 0; i < bank_count(); i++) printf("  %d  %-20s %s\n", i, bank_name(i), bank_path(i));
     int a1 = -1, a2 = -1, leads = -1, notes = -1;
-    for (int i = 2; i < bank_count(); i++) {
+    for (int i = BANK_BUILT_IN; i < bank_count(); i++) {
         if (!strcmp(bank_name(i), "Amber 16 (1)")) a1 = i;
         if (!strcmp(bank_name(i), "Amber 16 (2)")) a2 = i;
         if (!strcmp(bank_name(i), "Amber/Leads")) leads = i;
@@ -130,7 +130,7 @@ int main(void)
         CHECK(!strcmp(nm, "Sienna Lead") && u.voice[4][AN_CUTOFF] == 3);
         bank_scan(m, sizeof m);
         const int ui = bank_find(BANK_ANALOGUE_USER_PATH "#0");
-        CHECK(ui > 1 && !strcmp(bank_name(ui), "User analogue"));
+        CHECK(ui >= BANK_BUILT_IN && !strcmp(bank_name(ui), "User analogue"));
         CHECK(!bank_save_analogue(BANK_ANALOGUE_USER_PATH, 32, mine, m, sizeof m));
         static uint8_t fm[161];                           /* an FM sound can't go in */
         memset(fm, 0, sizeof fm);
