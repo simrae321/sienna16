@@ -55,6 +55,8 @@ enum { AN_MD_OFF, AN_MD_PITCH, AN_MD_OSC2, AN_MD_PW, AN_MD_MIX, AN_MD_CUTOFF, AN
 
 const char *an_param_name(int p);
 uint8_t an_param_initial(int p);        /* Amber's starting sound */
+/* what setting p means in the sound with settings raw: "1.2 kHz", "40 ms", "Ladder 24" (as Amber shows it) */
+void an_param_text(int p, const uint8_t *raw, char *b, int cap);
 
 /* ------------------------------------------------------------ an analogue sound in FM_VOICE_SIZE bytes */
 #define AN_NAME_OFF 96                  /* 16 characters (Amber's), after the settings */
@@ -165,3 +167,5 @@ bool an_backup_is(FILE *f);                 /* its first line says it's one (rea
 /* Read the patches in the order they're in the file: skip the first `skip`, then up to `max` into
  * out (each FM_VOICE_SIZE bytes, an analogue patch). Returns how many patches the file holds in all. */
 int an_backup_read(FILE *f, int skip, int max, uint8_t (*out)[161], int *got);
+/* Write n analogue patches as a backup, slots 1..n, every setting given. False if writing failed. */
+bool an_backup_write(FILE *f, const uint8_t (*patches)[161], int n);
