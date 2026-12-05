@@ -42,7 +42,8 @@ bool synth_set_patch_part(int part, const uint8_t *voice);
 /* The part synth_set_patch and synth_edit change: the one the screen is showing (Keys at start). */
 void synth_select_part(int part);
 int synth_selected_part(void);
-int synth_live_part(void);                              /* the part the keyboard plays now */
+int synth_live_part(void);                              /* the part the keyboard plays now: Loop while the loop
+                                                           counts in or records, Steps while their Rec is on */
 /* Each part's filter (filter.h): parameter p (FP_TYPE .. FP_VEL) of part, 0..127 (the type 0..4). */
 void synth_filter_set(int part, int p, int v);
 int synth_filter_get(int part, int p);
