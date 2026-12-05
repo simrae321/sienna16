@@ -22,6 +22,7 @@
 #include "editor.h"
 #include "loop_ui.h"
 #include "steps_ui.h"
+#include "filter_ui.h"
 #include "looper.h"
 #include "fx.h"
 #include <stdlib.h>
@@ -1055,6 +1056,7 @@ static void refresh(lv_timer_t *t)
     fx_follow();                                    /* the knobs, and keeping the effects */
     strip_fade();
     loop_ui_tick();                                 /* the loop: its button, its page, its settings */
+    filter_ui_tick();                               /* the filter: its button, its page, its settings */
     steps_ui_tick();                                /* the steps: the same */
     mon_t m;
     LOCK();
@@ -1069,11 +1071,11 @@ static void refresh(lv_timer_t *t)
     s_m.ntaps = 0;
     UNLOCK();
     transport_buttons(&m);
-    /* the knobs and faders, while the editor has them: the page's, or else (a knob) the effects' */
-    if (editor_is_open())
+    /* the knobs and faders, while the editor or the Filter page has them: the page's, or else the effects' */
+    if (editor_is_open() || filter_ui_is_open())
         for (int c = 0; c < 128; c++) {
             if (!(m.cc_moved[c >> 5] & (1u << (c & 31)))) continue;
-            if (editor_control(c, m.cc[c])) continue;
+            if (editor_is_open() ? editor_control(c, m.cc[c]) : filter_ui_control(c, m.cc[c])) continue;
             int id = synth_set_for_cc(c);
             if (id >= 0) synth_set(id, m.cc[c]);
         }
@@ -1185,6 +1187,7 @@ void ui_start(void)
     fx_load();                                      /* the effects and macros as they were left */
     loop_ui_load();                                 /* and the loop's settings */
     steps_ui_load();                                /* and the step patterns */
+    filter_ui_load();                               /* and the parts' filters */
     s_fx_seen = s_fx_saved = synth_settings_changed();
     ui_lock(-1);
     lv_obj_t *scr = lv_screen_active();
@@ -1200,6 +1203,7 @@ void ui_start(void)
     lv_obj_t *v = kit_text(scr, 0, 22, &lv_font_montserrat_16, C_DIM, b);
     lv_obj_set_width(v, 1008);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+    filter_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120 - 10 - 120 - 10 - 120, 10, 120, 44);
     steps_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120 - 10 - 120, 10, 120, 44);
     loop_ui_button(scr, 1024 - 16 - 110 - 140 - 10 - 120 - 10 - 120, 10, 120, 44);
     kit_button(scr, 1024 - 16 - 110 - 140, 10, 140, 44, "Effects", fx_open, NULL);
