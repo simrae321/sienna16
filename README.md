@@ -52,6 +52,11 @@ strings sound opens its own page (how it's played, the string, the second string
 level), with the KeyLab's knobs 1-9 and faders 1-2 on it; Save puts it into a slot of
 `sienna/User strings.txt`, a text file of sounds that shows up as the "User strings" bank.
 
+**Effects kept with a sound:** on the Sound & Effects page, Keep with sound keeps the sound controls
+and effects (chorus, delay, reverb, colour and motion; not the click guard, the levels or the
+arpeggiator) with the sound the part shows, in `sienna/Sound effects.txt` on the card; choosing that
+sound again brings them back. Forget lets them go. Sounds with nothing kept leave the effects as they are.
+
 **The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
 one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
 1/4 to 1/32 and a note length of its own, with latch. It runs at the loop's tempo, on the transport's

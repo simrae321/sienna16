@@ -173,6 +173,8 @@ static bool mount(char *msg, int cap)
     return s_mounted;
 }
 
+bool bank_card(char *msg, int cap) { return mount(msg, cap); }
+
 static void unmount(void)
 {
     if (s_mounted) sd_unmount();
