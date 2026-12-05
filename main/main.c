@@ -25,6 +25,7 @@
 #include "esp_heap_caps.h"
 
 static const char *TAG = "sienna";
+#define RAM_KEEP (24 * 1024)                            /* set aside during start-up (see app_main) */
 
 /* internal RAM left, for the log: the screen, the sound and USB share it */
 static void ram_note(const char *when)
@@ -59,6 +60,11 @@ void app_main(void)
     lv_display_t *disp = board_display_start();
     if (!disp) ESP_LOGE(TAG, "the screen didn't start");
     ram_note("after USB and the screen");
+    /* Keep one piece of DMA-capable internal RAM aside while everything else starts, then give it back:
+     * the effects take less (and put more in PSRAM), and whatever the rest takes in small pieces, a
+     * whole block is left at the end for USB transfers (a keyboard plugged in later) and the card. */
+    void *keep = heap_caps_malloc(RAM_KEEP, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!keep) ESP_LOGW(TAG, "couldn't set aside %d KB of internal RAM", RAM_KEEP / 1024);
 
     synth_init(AUDIO_RATE);
     ESP_LOGI(TAG, "effects: %s", fx_memory());
@@ -74,5 +80,6 @@ void app_main(void)
     if (!audio_out_start()) ESP_LOGE(TAG, "no sound output");
 
     if (usb == ESP_OK) usb_midi_start(on_midi, NULL);
+    heap_caps_free(keep);
     ram_note("all started");
 }
