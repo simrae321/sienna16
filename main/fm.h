@@ -171,6 +171,11 @@ float fm_lfo_hz(int speed);                             /* speed 0..99, for the 
 bool fm_voice_render(fm_voice_t *v, float *out);
 /* The same, and also adds it times gl to left and times gr to right (the synth's stereo spread). */
 bool fm_voice_render_pan(fm_voice_t *v, float *restrict out, float *restrict left, float *restrict right, float gl, float gr);
+/* The same with working space of the caller's own, so two cores can each render voices at the same
+ * time (each voice on one core only). fm_voice_render_pan uses a working space of its own. */
+typedef struct { int32_t buf[FM_OPS][FM_BLOCK], in[FM_BLOCK], mix[FM_BLOCK]; } fm_scratch_t;
+bool fm_voice_render_with(fm_voice_t *v, fm_scratch_t *w, float *restrict out, float *restrict left,
+                          float *restrict right, float gl, float gr);
 
 /* A carrier at full level, as a sample (each voice is this much at most per carrier). */
 #define FM_CARRIER_GAIN (1.0f / 32.0f)

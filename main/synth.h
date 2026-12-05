@@ -25,6 +25,7 @@
 #include "midi.h"
 
 #define SYNTH_VOICES 16
+#define SYNTH_MAX_BLOCK 64                      /* the most synth_render works out at once (the audio block) */
 
 /* The parts, each with its own sound, sharing the 16 voices, the knobs' settings and the effects:
  * the keyboard (Keys), the loop recorder (Loop) and the step sequencer (Steps). While the loop counts
