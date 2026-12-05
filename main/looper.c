@@ -158,6 +158,16 @@ void looper_input(const midi_msg_t *m)
     const uint32_t len = loop_len();
     uint32_t t = (uint32_t)s_pos % len;
     const int type = MIDI_TYPE(m);
+    if (MIDI_CHAN(m) == LOOP_DRUM_CHANNEL) {            /* a drum (the pads): its hit, on channel 10; it has no end */
+        if (type != MIDI_NOTE_ON || !m->d2) return;
+        uint32_t at = t;
+        if (s_quant) {
+            const uint32_t grid = LOOP_PPQ / (s_quant == 1 ? 2 : 4);
+            at = ((t + grid / 2) / grid) * grid % len;
+        }
+        insert(at, m->status, m->d1, m->d2);
+        return;
+    }
     if (type == MIDI_NOTE_ON && m->d2) {
         int32_t shift = 0;
         if (s_quant) {
@@ -192,6 +202,7 @@ static void play_event(int i, looper_emit_t emit)
     const loop_event_t *e = &s_ev[i];
     if (s_fresh[i]) return;                     /* just recorded: it was heard as it was played */
     const midi_msg_t m = { 0, e->status, e->d1, e->d2 };
+    if ((e->status & 0x0F) == LOOP_DRUM_CHANNEL) { emit(&m); return; }   /* a drum hit: nothing to end */
     if ((e->status & 0xF0) == MIDI_NOTE_ON && e->d2) s_played_on[e->d1] = true;
     else if ((e->status & 0xF0) == MIDI_NOTE_OFF || (e->status & 0xF0) == MIDI_NOTE_ON) {
         if (!s_played_on[e->d1]) return;

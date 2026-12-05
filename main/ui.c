@@ -143,9 +143,11 @@ void ui_midi(const midi_msg_t *m)
     LOCK();
     switch (MIDI_TYPE(m)) {
     case MIDI_NOTE_ON:
+        if (MIDI_CHAN(m) == 9) break;               /* (the pads, on channel 10: the drums', not keys) */
         if (m->d2) { s_m.vel[m->d1] = m->d2; break; }
         __attribute__((fallthrough));
     case MIDI_NOTE_OFF:
+        if (MIDI_CHAN(m) == 9) break;
         s_m.vel[m->d1] = 0;
         break;
     case MIDI_CC:
@@ -857,22 +859,24 @@ static void fx_show(int id)
         lv_slider_set_value(s_fx_sl[id], synth_get(id), LV_ANIM_OFF);
 }
 
-/* the parts' levels on the main screen */
-static lv_obj_t *s_lvl_sl[SYNTH_PARTS], *s_lvl_v[SYNTH_PARTS];
+/* the parts' levels on the main screen, and the drums' */
+#define LEVELS (SYNTH_PARTS + 1)
+static int level_id(int k) { return k < SYNTH_PARTS ? SET_LVL_KEYS + k : SET_LVL_DRUMS; }
+static lv_obj_t *s_lvl_sl[LEVELS], *s_lvl_v[LEVELS];
 static void level_show(int k)
 {
     if (!s_lvl_sl[k]) return;
     char b[16];
-    synth_set_text(SET_LVL_KEYS + k, b, sizeof(b));
+    synth_set_text(level_id(k), b, sizeof(b));
     lv_label_set_text(s_lvl_v[k], b);
-    const int v = synth_get(SET_LVL_KEYS + k);
+    const int v = synth_get(level_id(k));
     if (!lv_obj_has_state(s_lvl_sl[k], LV_STATE_PRESSED) && lv_slider_get_value(s_lvl_sl[k]) != v)
         lv_slider_set_value(s_lvl_sl[k], v, LV_ANIM_OFF);
 }
 static void level_cb(lv_event_t *e)
 {
     const int k = (int)(intptr_t)lv_event_get_user_data(e);
-    synth_set(SET_LVL_KEYS + k, lv_slider_get_value(lv_event_get_target_obj(e)));
+    synth_set(level_id(k), lv_slider_get_value(lv_event_get_target_obj(e)));
     level_show(k);
 }
 
@@ -886,7 +890,7 @@ static void fx_follow(void)
     s_fx_seen = c;
     for (int i = 0; i < SET_COUNT; i++) fx_show(i);
     for (int k = 0; k < 9; k++) strip_show(k);
-    for (int k = 0; k < SYNTH_PARTS; k++) level_show(k);
+    for (int k = 0; k < LEVELS; k++) level_show(k);
     if (c == s_fx_saved) return;
     s_fx_saved = c;
     if (s_fx_timer) lv_timer_reset(s_fx_timer);
@@ -1425,20 +1429,20 @@ void ui_start(void)
     lv_obj_set_style_text_align(s_spk_v, LV_TEXT_ALIGN_RIGHT, 0);
 
     /* the parts' levels, each in its part's colour */
-    for (int k = 0; k < SYNTH_PARTS; k++) {
-        const int gx = 16 + k * 334, y = 516;      /* (below the limiter's figure) */
-        char b[24];
-        snprintf(b, sizeof(b), "%s LEVEL", k == SYNTH_KEYS ? "KEYS" : k == SYNTH_LOOP ? "LOOP" : "STEPS");
-        kit_text(scr, gx, y, &lv_font_montserrat_12, PART_COLOUR[k], b);
-        s_lvl_sl[k] = kit_slider(scr, gx + 96, y + 6, 150, 0, 127, synth_get(SET_LVL_KEYS + k), level_cb);
+    for (int k = 0; k < LEVELS; k++) {
+        const int gx = 16 + k * 250, y = 516;      /* (below the limiter's figure) */
+        static const char *const nm[LEVELS] = { "KEYS", "LOOP", "STEPS", "DRUMS" };
+        const uint32_t col = k < SYNTH_PARTS ? PART_COLOUR[k] : C_OK;
+        kit_text(scr, gx, y, &lv_font_montserrat_12, col, nm[k]);
+        s_lvl_sl[k] = kit_slider(scr, gx + 60, y + 6, 116, 0, 127, synth_get(level_id(k)), level_cb);
         lv_obj_set_height(s_lvl_sl[k], 5);
         lv_obj_set_style_pad_all(s_lvl_sl[k], 4, LV_PART_KNOB);
-        lv_obj_set_style_bg_color(s_lvl_sl[k], lv_color_hex(PART_COLOUR[k]), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(s_lvl_sl[k], lv_color_hex(col), LV_PART_INDICATOR);
         lv_obj_set_ext_click_area(s_lvl_sl[k], 14);
         lv_obj_remove_event_cb(s_lvl_sl[k], level_cb);
         lv_obj_add_event_cb(s_lvl_sl[k], level_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
-        s_lvl_v[k] = kit_text(scr, gx + 256, y, &lv_font_montserrat_12, C_TEXT, "");
-        lv_obj_set_width(s_lvl_v[k], 60);
+        s_lvl_v[k] = kit_text(scr, gx + 180, y, &lv_font_montserrat_12, C_TEXT, "");
+        lv_obj_set_width(s_lvl_v[k], 50);
         lv_obj_set_style_text_align(s_lvl_v[k], LV_TEXT_ALIGN_RIGHT, 0);
         level_show(k);
     }
