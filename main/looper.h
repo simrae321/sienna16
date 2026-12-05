@@ -76,3 +76,8 @@ int looper_click_level(void);
 void looper_status(loop_status_t *out);
 /* A copy of the recording, for the screen: up to max events; returns how many. */
 int looper_copy(loop_event_t *out, int max);
+/* A recording to put in place of the loop's (a file read back), in time order (offs before ons at the
+ * same tick), each tick inside the loop's length: the audio task takes it at its next block, stopping
+ * the loop. ev must stay as it is until looper_loading() is false. Set the bars, beats and tempo first. */
+void looper_load(const loop_event_t *ev, int n);
+bool looper_loading(void);

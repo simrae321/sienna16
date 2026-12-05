@@ -21,7 +21,7 @@ static uint8_t s_pass, s_passes;                /* the recording now (0: none), 
 static volatile unsigned s_version;             /* odd while the audio task is changing s_ev */
 
 /* ------------------------------------------------------------ the commands and settings (any task) */
-enum { CMD_RECORD = 1, CMD_PLAY_STOP = 2, CMD_UNDO = 4, CMD_CLEAR = 8 };
+enum { CMD_RECORD = 1, CMD_PLAY_STOP = 2, CMD_UNDO = 4, CMD_CLEAR = 8, CMD_LOAD = 16 };
 static volatile unsigned s_cmd;
 static volatile float s_bpm = 100.0f;
 static volatile int s_bars = 2, s_beats = 4, s_quant, s_click_level = 80;
@@ -32,6 +32,17 @@ void looper_record(void) { command(CMD_RECORD); }
 void looper_play_stop(void) { command(CMD_PLAY_STOP); }
 void looper_undo(void) { command(CMD_UNDO); }
 void looper_clear(void) { command(CMD_CLEAR); }
+static const loop_event_t *s_load_ev;           /* a recording to take in (looper_load) */
+static int s_load_n;
+static volatile bool s_load_pending;
+void looper_load(const loop_event_t *ev, int n)
+{
+    s_load_ev = ev;
+    s_load_n = n < 0 ? 0 : n > LOOP_EVENTS ? LOOP_EVENTS : n;
+    s_load_pending = true;
+    command(CMD_LOAD);
+}
+bool looper_loading(void) { return s_load_pending; }
 
 void looper_set_tempo(float bpm) { s_bpm = bpm < 40.0f ? 40.0f : bpm > 240.0f ? 240.0f : bpm; }
 float looper_tempo(void) { return s_bpm; }
@@ -227,6 +238,23 @@ void looper_block(int frames, looper_emit_t emit)
     s_blocks++;
     const unsigned cmd = __atomic_exchange_n(&s_cmd, 0, __ATOMIC_ACQUIRE);
     const uint32_t len = loop_len();
+    if (cmd & CMD_LOAD) {                       /* a recording from a file: in its place, stopped */
+        silence(emit);
+        s_state = LOOP_STOPPED;
+        s_pos = 0;
+        s_pass = 0;
+        memset(s_rec_on, 0, sizeof(s_rec_on));
+        s_rec_pedal = false;
+        changing();
+        memcpy(s_ev, s_load_ev, (size_t)s_load_n * sizeof(s_ev[0]));
+        memset(s_fresh, 0, sizeof(s_fresh));
+        for (int i = 0; i < s_load_n; i++) s_ev[i].pass = 1;
+        s_nev = s_load_n;
+        s_pi = 0;
+        s_passes = s_load_n ? 1 : 0;
+        changed();
+        s_load_pending = false;
+    }
     if (cmd & CMD_CLEAR) {
         silence(emit);
         s_pass = 0;

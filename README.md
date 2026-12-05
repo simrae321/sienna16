@@ -68,6 +68,12 @@ bank, place and name), every setting (sound controls, effects, levels, arpeggiat
 filters, the chord memory and the tempo. Recall brings it all back in one go (a sound that has moved
 in its bank is found by name). Rename and Clear as you'd expect; saving over a slot asks first.
 
+**Loops on the card:** Save on the Loop page keeps the loop as a Standard MIDI File in `sienna/Loops`
+(the keys on channel 1, the drums on channel 10, its tempo, time signature and length), which a DAW can
+open. Open lists the .mid files there and loads one in place of the loop, with its bars, beats and
+tempo: Sienna's own, or a DAW's (any format; notes, pedal, wheel and bend kept; longer than 8 bars, its
+first 8).
+
 **The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
 one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
 1/4 to 1/32 and a note length of its own, with latch. It runs at the loop's tempo, on the transport's
@@ -163,6 +169,8 @@ cc -O2 -I../main pluck_test.c ../main/pluck.c ../main/synth.c ../main/chordmem.c
 ./pluck_test
 cc -O2 -I../main chord_test.c ../main/chordmem.c ../main/synth.c ../main/drums.c ../main/arp.c ../main/fm.c ../main/analog.c ../main/pluck.c ../main/fx.c ../main/patches.c ../main/looper.c ../main/steps.c ../main/filter.c ../main/mixfx.c -lm -o chord_test
 ./chord_test
+cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_loops"' smf_test.c ../main/smf.c ../main/loopfile.c ../main/looper.c ../main/bank.c ../main/syx.c ../main/patches.c ../main/fm.c ../main/analog.c ../main/pluck.c -lm -o smf_test
+./smf_test
 ```
 
 ## Licence
