@@ -13,6 +13,7 @@
 #include "steps.h"
 #include "looper.h"
 #include "drums.h"
+#include "patset_ui.h"
 #include "ui_kit.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -280,8 +281,9 @@ static void page_open(lv_event_t *e)
     lv_obj_add_flag(s_page, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *t = kit_text(s_page, 16, 16, &lv_font_montserrat_28, C_ACCENT, "STEPS");
     lv_obj_set_style_text_letter_space(t, 2, 0);
-    s_state = kit_text(s_page, 150, 22, &lv_font_montserrat_22, C_TEXT, "");
+    s_state = kit_text(s_page, 150, 26, &lv_font_montserrat_16, C_TEXT, "");   /* (16: room for Sets beside it) */
     kit_button(s_page, 1024 - 12 - 120, 10, 120, 44, "Done", done_cb, NULL);
+    kit_button(s_page, 512, 10, 104, 44, "Sets", patset_ui_open, NULL);   /* (patset_ui.h: the 8 patterns on the card) */
     s_mode_notes = kit_button(s_page, 628, 10, 112, 44, "Notes", mode_cb, NULL);
     s_mode_drums = kit_button(s_page, 746, 10, 112, 44, "Drums", mode_cb, (void *)1);
 
@@ -346,7 +348,8 @@ static void page_open(lv_event_t *e)
         "Drag a dial up or down. The steps share the loop recorder's tempo and Play/Stop, so they always line up with a loop:\n"
         "Play here starts both. Choosing another pattern while one plays starts it at the top of the next time round.\n"
         "Drums shows the pattern's beat a drum at a time (a pad chooses it): tap a step to put the drum there or take it off.\n"
-        "With Rec on, the pads play into it: while it plays, into the nearest step; stopped, into the chosen step.");
+        "With Rec on, the pads play into it: while it plays, into the nearest step; stopped, into the chosen step.\n"
+        "Sets keeps all 8 patterns together on the card (sienna/Step patterns.txt) under a name, and loads them back.");
     lv_obj_set_style_text_line_space(n, 6, 0);
     s_shown = ~0u;
     s_shown_pos = -2;

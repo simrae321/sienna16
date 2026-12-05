@@ -74,6 +74,10 @@ open. Open lists the .mid files there and loads one in place of the loop, with i
 tempo: Sienna's own, or a DAW's (any format; notes, pedal, wheel and bend kept; longer than 8 bars, its
 first 8).
 
+**Step pattern sets:** Sets on the Steps page keeps all 8 patterns together under a name, 32 sets in
+`sienna/Step patterns.txt` (a readable text file: each pattern's length, note length, swing, notes and
+drums), and loads a set back in place of the sequencer's patterns.
+
 **The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
 one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
 1/4 to 1/32 and a note length of its own, with latch. It runs at the loop's tempo, on the transport's
@@ -171,6 +175,8 @@ cc -O2 -I../main chord_test.c ../main/chordmem.c ../main/synth.c ../main/drums.c
 ./chord_test
 cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_loops"' smf_test.c ../main/smf.c ../main/loopfile.c ../main/looper.c ../main/bank.c ../main/syx.c ../main/patches.c ../main/fm.c ../main/analog.c ../main/pluck.c -lm -o smf_test
 ./smf_test
+cc -O2 -I../main -DSD_ROOT='"/tmp/sienna_sets"' patset_test.c ../main/patset.c ../main/steps.c ../main/looper.c ../main/bank.c ../main/syx.c ../main/patches.c ../main/fm.c ../main/analog.c ../main/pluck.c -lm -o patset_test
+./patset_test
 ```
 
 ## Licence
