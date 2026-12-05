@@ -163,7 +163,7 @@ bool fx_init(float fs)
             && line_new(&s_lap2, sc(1800), false) && line_new(&s_ld2, sc(3720), false)
             && line_new(&s_rap1, (int)(s_rap1_d + 2.0f * s_exc) + 3, false) && line_new(&s_rd1, sc(4217), false)
             && line_new(&s_rap2, sc(2656), false) && line_new(&s_rd2, sc(3163), false)
-            && line_new(&s_pre, (int)(0.04f * fs) + 2, false) && line_new(&s_sh, SH_W + 4, false);
+            && line_new(&s_pre, (int)(0.04f * fs) + 2, true) && line_new(&s_sh, SH_W + 4, true);   /* (PSRAM: read in order, so the cache serves them) */
     /* Part B's, all in PSRAM: its chorus lines are small enough to live in the cache, and the internal RAM
      * stays as step 22 left it, for the screen, USB and I2S. (No room at all: Part B shares Part A's.) */
     for (int k = 1; k < FX_STRIPS; k++) if (ok) strip_new(&s_st[k], dlen, true);
