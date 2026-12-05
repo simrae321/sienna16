@@ -26,6 +26,7 @@
 #include "looper.h"
 #include "fx.h"
 #include "mixfx.h"
+#include "analog.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -385,7 +386,7 @@ static void show_patch(void)
         if (!s_ptab[p]) continue;
         lv_obj_set_style_bg_color(s_ptab[p], lv_color_hex(p == s_sel ? PART_COLOUR[p] : C_KEY), 0);
         lv_obj_set_style_text_color(s_ptab[p], lv_color_hex(p == s_sel ? 0x101418 : C_DIM), 0);
-        char nm[16], t[40];
+        char nm[AN_NAME_LEN + 4], t[40];
         fm_patch_name(s_up[p].voice, nm, sizeof(nm));
         snprintf(t, sizeof(t), "%s: %s", PART_NAME[p], nm[0] ? nm : "-");
         lv_label_set_text(lv_obj_get_child(s_ptab[p], 0), t);
@@ -394,6 +395,13 @@ static void show_patch(void)
     else snprintf(b, sizeof(b), "%d / %d", s_patch + 1, s_cur->voices);
     lv_label_set_text(s_pnum, b);
     lv_label_set_text(s_bname, bank_name(s_bank));
+    lv_obj_set_style_text_color(s_palg, lv_color_hex(C_DIM), 0);
+    if (an_patch_is(s_voice)) {                     /* an analogue sound: its oscillators, filter and voices */
+        char d[80];
+        an_patch_describe(s_voice, d, sizeof(d));
+        lv_label_set_text(s_palg, d);
+        return;
+    }
     const int alg = s_voice[FM_ALG] & 31;
     int c = 0;
     for (int op = 1; op <= FM_OPS; op++) c += fm_alg_carrier(alg, op);
@@ -441,7 +449,7 @@ static void show_card(bool found, const char *msg)
     char b[64];
     lv_label_set_text(s_sd1, found ? "Card found" : msg);
     lv_obj_set_style_text_color(s_sd1, lv_color_hex(found ? C_OK : C_ACCENT), 0);
-    int n = bank_count() - 1;
+    int n = bank_count() - 2;                       /* (not the two built in) */
     if (!found) snprintf(b, sizeof(b), "Put in a FAT card, then Check");
     else if (!n) snprintf(b, sizeof(b), "No .syx banks on it yet");
     else snprintf(b, sizeof(b), "%d bank%s found", n, n == 1 ? "" : "s");
@@ -496,7 +504,7 @@ static void browser_show(void)
     for (int k = 0; k < SYX_BANK_VOICES; k++) {
         if (k >= s_viewed->voices) { lv_obj_add_flag(s_vbtn[k], LV_OBJ_FLAG_HIDDEN); continue; }
         lv_obj_remove_flag(s_vbtn[k], LV_OBJ_FLAG_HIDDEN);
-        char nm[16];
+        char nm[AN_NAME_LEN + 4];
         fm_patch_name(s_viewed->voice[k], nm, sizeof(nm));
         snprintf(b, sizeof(b), "%2d  %s", k + 1, nm);
         lv_label_set_text(lv_obj_get_child(s_vbtn[k], 0), b);
@@ -546,7 +554,7 @@ static void browser_open(lv_event_t *e)
     const int n = bank_count();
     snprintf(b, sizeof(b), "for the %s part", PART_NAME[s_sel]);
     kit_text(s_browser, 280, 24, &lv_font_montserrat_16, PART_COLOUR[s_sel], b);
-    snprintf(b, sizeof(b), "%d bank%s on the card, and the built-in sounds", n - 1, n - 1 == 1 ? "" : "s");
+    snprintf(b, sizeof(b), "%d bank%s on the card, and the built-in sounds", n - 2, n - 2 == 1 ? "" : "s");   /* (two built in: FM and analogue) */
     kit_text(s_browser, 440, 24, &lv_font_montserrat_16, C_DIM, b);
     kit_button(s_browser, 1024 - 12 - 120, 10, 120, 44, "Done", browser_close, NULL);
 
@@ -703,6 +711,8 @@ static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
     lv_obj_set_width(s_bname, 300);
     lv_label_set_long_mode(s_bname, LV_LABEL_LONG_DOT);
     s_palg = kit_text(p, 440, 64, &lv_font_montserrat_16, C_DIM, "");
+    lv_obj_set_width(s_palg, w - 16 - 120 - 8 - 52 - 8 - 52 - 440 - 8);   /* (up to the steppers) */
+    lv_label_set_long_mode(s_palg, LV_LABEL_LONG_DOT);
     bt = kit_button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 30, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
     bt = kit_button(p, w - 16 - 120 - 8 - 52, 30, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
     kit_button(p, w - 16 - 120, 30, 120, 50, "Browse", browser_open, NULL);
@@ -734,6 +744,11 @@ static void edit_open(lv_event_t *e)
 {
     (void)e;
     static const editor_hooks_t hooks = { edit_closed, edit_saved };
+    if (an_patch_is(s_voice)) {                     /* (the FM editor: not for an analogue sound) */
+        lv_label_set_text(s_palg, "Analogue sounds can't be edited here yet");
+        lv_obj_set_style_text_color(s_palg, lv_color_hex(C_ACCENT), 0);
+        return;
+    }
     editor_open(s_voice, &hooks);
 }
 
@@ -1356,7 +1371,7 @@ void ui_start(void)
             } else if (p == SYNTH_STEPS) {          /* ... and the steps a bass */
                 bank_load(0, s_cur);
                 for (int k = 0; k < s_cur->voices; k++) {
-                    char nm[16];
+                    char nm[AN_NAME_LEN + 4];
                     fm_patch_name(s_cur->voice[k], nm, sizeof(nm));
                     if (strstr(nm, "BASS")) { fallback = k; break; }
                 }

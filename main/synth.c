@@ -13,6 +13,7 @@
 #include "steps.h"
 #include "filter.h"
 #include "mixfx.h"
+#include "analog.h"
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -35,25 +36,45 @@ typedef struct {
     fm_lfo_t lfo;
     float bend;                                         /* the pitch bend, as a ratio */
     bool pedal;
+    an_part_t ap;                                       /* the part's playing of an analogue sound (analog.h) */
 } part_t;
 static part_t s_part[SYNTH_PARTS];
 static int s_sel;                                       /* the part synth_set_patch and synth_edit change (the screen's) */
 static int s_live = SYNTH_KEYS;                         /* the part the keyboard plays now (the audio task's) */
 static uint8_t s_key_part[128];                         /* the part each key held went to, for its note off */
 #define SLOT(pt) (s_part[pt].slot[s_part[pt].cur])
+/* An analogue sound in a slot, worked out and ready to play. In PSRAM: only read while the voices
+ * render (a block at a time), and the internal RAM is scarce. */
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define AN_RAM EXT_RAM_BSS_ATTR
+#else
+#define AN_RAM
+#endif
+static AN_RAM an_sound_t s_ans[SYNTH_PARTS][2];
+#define ANALOGUE(pt) an_patch_is(SLOT(pt))                /* the part's sound now is analogue */
+#define AN_SOUND(pt) (&s_ans[pt][s_part[pt].cur])
 
 /* edits to a part's patch (the editor): part << 24 | offset << 8 | value, one task in, the audio task out */
 #define EQLEN 256
 static uint32_t s_eq[EQLEN];
 static volatile uint32_t s_eqw, s_eqr;
 
+/* A voice plays either kind of sound: FM (fm) or analogue (a, when an is set). */
 typedef struct {
     fm_voice_t fm;
+    an_voice_t a;
+    bool an;
     filt_voice_t filt;                                  /* its filter (filter.h), with its part's settings */
     int part;
     bool sus;                                           /* the key is up, but the pedal holds it */
     uint32_t age;                                       /* when it started, or was let go */
 } voice_t;
+static inline bool v_active(const voice_t *v) { return v->an ? an_voice_active(&v->a) : v->fm.active; }
+static inline int v_note(const voice_t *v) { return v->an ? v->a.note : v->fm.note; }
+static inline bool v_held(const voice_t *v) { return v->an ? v->a.gate : v->fm.held; }
+static inline const uint8_t *v_patch(const voice_t *v) { return v->an ? v->a.patch : v->fm.patch; }
+static inline void v_stop(voice_t *v) { v->fm.active = false; an_voice_stop(&v->a); }
 
 /* each part's filter settings (filter.h): written by the screen, read a block at a time */
 static uint8_t s_filt[SYNTH_PARTS][FP_COUNT];
@@ -306,6 +327,20 @@ void synth_set_short(int id, char *b, int cap)
     }
 }
 
+/* The sound controls, as they bend an analogue sound (analog.h): the same knobs, in its own terms.
+ * Brightness moves the cutoff (a 6 dB step of an FM sound's brightness is an octave); the speeds
+ * multiply the envelopes' times; Velocity scales how much velocity does; Detune pulls osc 2 away. */
+static an_macros_t s_anm = { 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f };
+static void an_macros_now(void)
+{
+    s_anm.bright_oct = bright_steps() / 256.0f;
+    s_anm.attack_mul = exp2f(-(float)speed_q(SET_ATTACK) / 4.0f);
+    s_anm.decay_mul = exp2f(-(float)speed_q(SET_DECAY) / 4.0f);
+    s_anm.release_mul = exp2f(-(float)speed_q(SET_RELEASE) / 4.0f);
+    s_anm.velocity_mul = velocity_mul();
+    s_anm.detune_cents = detune_cents();
+}
+
 /* in the audio task: the settings into the voices and the effects */
 static void apply_settings(void)
 {
@@ -315,6 +350,10 @@ static void apply_settings(void)
     fm_macros(bright_steps(), speed_q(SET_ATTACK), speed_q(SET_RELEASE));
     fm_play_macros(speed_q(SET_DECAY), vibrato_cents(), vib_speed(), detune_cents(), velocity_mul());
     fm_click_guard(s_set[SET_CLICK_GUARD] != 0);
+    an_macros_now();
+    for (int pt = 0; pt < SYNTH_PARTS; pt++)            /* the analogue sounds, worked out again with them */
+        for (int k = 0; k < 2; k++)
+            if (an_patch_is(s_part[pt].slot[k])) an_prepare(&s_ans[pt][k], s_part[pt].slot[k], &s_anm);
     set_pan(s_set[SET_WIDTH]);
     for (int pt = 0; pt < SYNTH_PARTS; pt++) s_pg[pt] = part_gain(SET_LVL_KEYS + pt);
     s_dsend = send_taper(SET_DLY_LEVEL);
@@ -353,6 +392,7 @@ void synth_init(float fs)
     static bool helper;                                 /* (once: the helper task lives on) */
     if (!helper) { helper_create(); helper = true; }
     fm_init(fs);
+    an_init(fs);
     filter_init(fs);
     mixfx_init(fs);
     for (int pt = 0; pt < SYNTH_PARTS; pt++) memcpy(s_filt[pt], FILT_DEFAULTS, FP_COUNT);
@@ -361,6 +401,7 @@ void synth_init(float fs)
     steps_init();
     s_rate = fs;
     memset(s_v, 0, sizeof(s_v));
+    for (int i = 0; i < SYNTH_VOICES; i++) an_voice_init(&s_v[i].a, i);
     s_qw = s_qr = 0;
     memset(s_part, 0, sizeof(s_part));
     for (int pt = 0; pt < SYNTH_PARTS; pt++) {
@@ -369,6 +410,7 @@ void synth_init(float fs)
         fm_init_voice(P->slot[1]);
         fm_lfo_patch_of(&P->lfo, P->slot[0]);
         P->bend = 1.0f;
+        an_part_reset(&P->ap);
     }
     s_sel = SYNTH_KEYS;
     s_live = SYNTH_KEYS;
@@ -424,20 +466,22 @@ bool synth_edit(int offset, int value)
 /* in the audio task: the edits into a part's patch, and the notes on it brought up to date */
 static void take_edits(void)
 {
-    unsigned ops = 0, lfo = 0;                          /* (a bit for each part) */
+    unsigned ops = 0, lfo = 0, ans = 0;                 /* (a bit for each part) */
     while (s_eqr != __atomic_load_n(&s_eqw, __ATOMIC_ACQUIRE)) {
         uint32_t e = s_eq[s_eqr & (EQLEN - 1)];
         const int pt = (int)(e >> 24) % SYNTH_PARTS, off = (int)((e >> 8) & 0xFFFF);
         SLOT(pt)[off] = (uint8_t)(e & 0xFF);
+        __atomic_store_n(&s_eqr, s_eqr + 1, __ATOMIC_RELEASE);
+        if (ANALOGUE(pt)) { ans |= 1u << pt; continue; }   /* (an analogue sound: worked out again below) */
         if (off < FM_PR1 || off == FM_TRNSP || (off >= FM_PR1 && off < FM_ALG)) ops |= 1u << pt;
         if (off >= FM_LFS && off <= FM_LFW) lfo |= 1u << pt;
-        __atomic_store_n(&s_eqr, s_eqr + 1, __ATOMIC_RELEASE);
     }
     for (int pt = 0; pt < SYNTH_PARTS; pt++) {
+        if (ans & (1u << pt)) an_prepare(AN_SOUND(pt), SLOT(pt), &s_anm);   /* its notes hear it at once */
         if (lfo & (1u << pt)) fm_lfo_patch_of(&s_part[pt].lfo, SLOT(pt));
         if (ops & (1u << pt))
             for (int i = 0; i < SYNTH_VOICES; i++)
-                if (s_v[i].fm.active && s_v[i].fm.patch == SLOT(pt)) fm_voice_refresh(&s_v[i].fm);
+                if (!s_v[i].an && s_v[i].fm.active && s_v[i].fm.patch == SLOT(pt)) fm_voice_refresh(&s_v[i].fm);
     }
 }
 
@@ -450,32 +494,122 @@ static void take_patch(int pt)
     part_t *P = &s_part[pt];
     const int slot = P->cur ^ 1;
     for (int i = 0; i < SYNTH_VOICES; i++)              /* anything still on that slot's old patch stops */
-        if (s_v[i].fm.active && s_v[i].fm.patch == P->slot[slot]) s_v[i].fm.active = false;
+        if (v_active(&s_v[i]) && v_patch(&s_v[i]) == P->slot[slot]) v_stop(&s_v[i]);
     memcpy(P->slot[slot], P->req, FM_VOICE_SIZE);
     P->cur = slot;
-    fm_lfo_patch_of(&P->lfo, P->slot[slot]);            /* the part's LFO follows its patch */
+    if (an_patch_is(P->slot[slot])) {                   /* analogue: worked out, and its keys held forgotten */
+        an_prepare(&s_ans[pt][slot], P->slot[slot], &s_anm);
+        P->ap.nheld = 0;
+        for (int k = 0; k < 8; k++) P->ap.stack[k] = -1;
+    } else {
+        fm_lfo_patch_of(&P->lfo, P->slot[slot]);        /* the part's LFO follows its patch */
+    }
     __atomic_store_n(&P->req_ready, 0, __ATOMIC_RELEASE);
 }
 
-static voice_t *pick_voice(int pt, int note)
+/* taken: voices not to be picked (a unison stack's, already given to this note) */
+static voice_t *pick_voice(int pt, int note, uint32_t taken)
 {
+#define FREE(i) (!(taken & (1u << (i))))
     for (int i = 0; i < SYNTH_VOICES; i++)              /* the same note again, on the same sound: its own voice */
-        if (s_v[i].fm.active && s_v[i].fm.note == note && s_v[i].fm.patch == SLOT(pt)) return &s_v[i];
+        if (FREE(i) && v_active(&s_v[i]) && v_note(&s_v[i]) == note && v_patch(&s_v[i]) == SLOT(pt)) return &s_v[i];
     for (int i = 0; i < SYNTH_VOICES; i++)
-        if (!s_v[i].fm.active) return &s_v[i];
+        if (FREE(i) && !v_active(&s_v[i])) return &s_v[i];
     voice_t *best = NULL;                               /* all busy: the one released longest ago ... */
     for (int i = 0; i < SYNTH_VOICES; i++)
-        if (!s_v[i].fm.held && !s_v[i].sus && (!best || s_clock - s_v[i].age > s_clock - best->age)) best = &s_v[i];
+        if (FREE(i) && !v_held(&s_v[i]) && !s_v[i].sus && (!best || s_clock - s_v[i].age > s_clock - best->age)) best = &s_v[i];
     if (best) return best;
-    best = &s_v[0];                                     /* ... or the oldest */
-    for (int i = 1; i < SYNTH_VOICES; i++)
-        if (s_clock - s_v[i].age > s_clock - best->age) best = &s_v[i];
-    return best;
+    for (int i = 0; i < SYNTH_VOICES; i++)              /* ... or the oldest */
+        if (FREE(i) && (!best || s_clock - s_v[i].age > s_clock - best->age)) best = &s_v[i];
+    return best ? best : &s_v[0];
+#undef FREE
+}
+
+/* ------------------------------------------------------------ analogue notes (analog.h)
+ * Poly: each note takes as many voices as the sound's unison. Mono and legato: one stack of voices
+ * for the part, the newest key held playing (legato: without a new attack while one is held). */
+static void an_start(voice_t *v, int pt, int note, int vel, float det, float gain, bool retrig)
+{
+    const bool other = !v->an || v->a.patch != SLOT(pt) || !an_voice_active(&v->a);
+    if (other) { v->fm.active = false; if (v->an && v->a.patch != SLOT(pt)) an_voice_stop(&v->a); }
+    filter_note_on(&v->filt, note, vel, !other && v->a.note == note);
+    v->an = true;
+    v->part = pt;
+    an_voice_start(&v->a, SLOT(pt), AN_SOUND(pt), &s_part[pt].ap, note, vel, det, gain, retrig);
+    v->sus = false;
+    v->age = s_clock;
+}
+
+static void an_mono_play(int pt, int note, int vel, bool retrig)
+{
+    an_part_t *ap = &s_part[pt].ap;
+    const an_sound_t *s = AN_SOUND(pt);
+    uint32_t taken = 0;
+    for (int k = 0; k < s->uni; k++) {
+        const int i = ap->stack[k];                     /* the stack's own voice, if it's still this part's */
+        voice_t *v = i >= 0 && s_v[i].an && s_v[i].part == pt && s_v[i].a.patch == SLOT(pt) && !(taken & (1u << i))
+                         ? &s_v[i] : pick_voice(pt, -1, taken);
+        ap->stack[k] = (int8_t)(v - s_v);
+        taken |= 1u << (v - s_v);
+        an_start(v, pt, note, vel, an_uni_det(s, k), an_uni_gain(s), retrig);
+    }
+    ap->last_pitch = (float)note;
+}
+
+static void an_note_on(int pt, int note, int vel)
+{
+    an_part_t *ap = &s_part[pt].ap;
+    const an_sound_t *s = AN_SOUND(pt);
+    if (s->mode != AN_POLY) {
+        const bool held = ap->nheld > 0;
+        for (int i = 0; i < ap->nheld; i++)             /* the same key again: to the top */
+            if (ap->held[i] == note) {
+                memmove(&ap->held[i], &ap->held[i + 1], (size_t)(ap->nheld - i - 1));
+                memmove(&ap->held_vel[i], &ap->held_vel[i + 1], (size_t)(ap->nheld - i - 1));
+                ap->nheld--;
+                break;
+            }
+        if (ap->nheld == 16) { memmove(ap->held, ap->held + 1, 15); memmove(ap->held_vel, ap->held_vel + 1, 15); ap->nheld--; }
+        ap->held[ap->nheld] = (uint8_t)note;
+        ap->held_vel[ap->nheld++] = (uint8_t)vel;
+        an_mono_play(pt, note, vel, s->mode == AN_MONO || !held);
+        return;
+    }
+    uint32_t taken = 0;
+    for (int k = 0; k < s->uni; k++) {
+        voice_t *v = pick_voice(pt, note, taken);
+        taken |= 1u << (v - s_v);
+        an_start(v, pt, note, vel, an_uni_det(s, k), an_uni_gain(s), true);
+    }
+    ap->last_pitch = (float)note;
+}
+
+static void release(voice_t *v);
+/* false: a mono key let go that leaves another sounding (nothing more to do) */
+static bool an_note_off(int pt, int note)
+{
+    an_part_t *ap = &s_part[pt].ap;
+    if (AN_SOUND(pt)->mode == AN_POLY) return true;
+    int i;
+    for (i = 0; i < ap->nheld && ap->held[i] != note; i++) {}
+    if (i == ap->nheld) return true;                    /* not held: let any of its voices go */
+    const bool top = i == ap->nheld - 1;
+    memmove(&ap->held[i], &ap->held[i + 1], (size_t)(ap->nheld - i - 1));
+    memmove(&ap->held_vel[i], &ap->held_vel[i + 1], (size_t)(ap->nheld - i - 1));
+    ap->nheld--;
+    if (!top) return false;                             /* an older key: the note sounding stays */
+    if (ap->nheld) {                                    /* back to the key still held, without a new attack */
+        an_mono_play(pt, ap->held[ap->nheld - 1], ap->held_vel[ap->nheld - 1], false);
+        return false;
+    }
+    return true;
 }
 
 static void note_on(int pt, int note, int vel)
 {
-    voice_t *v = pick_voice(pt, note);
+    if (ANALOGUE(pt)) { an_note_on(pt, note, vel); return; }
+    voice_t *v = pick_voice(pt, note, 0);
+    if (v->an) { an_voice_stop(&v->a); v->an = false; v->fm.active = false; }   /* (was analogue: start afresh) */
     if (v->fm.active && v->fm.patch != SLOT(pt)) v->fm.active = false;   /* taken from another sound: start afresh */
     filter_note_on(&v->filt, note, vel, v->fm.active && v->fm.note == note);   /* (the same note again: its filter carries on) */
     v->part = pt;
@@ -490,15 +624,17 @@ static void release(voice_t *v)
 {
     v->sus = false;
     v->age = s_clock;
-    fm_voice_off(&v->fm);
+    if (v->an) an_voice_release(&v->a);
+    else fm_voice_off(&v->fm);
     filter_note_off(&v->filt);
 }
 
 static void note_off(int pt, int note)
 {
+    if (ANALOGUE(pt) && !an_note_off(pt, note)) return;
     for (int i = 0; i < SYNTH_VOICES; i++) {
         voice_t *v = &s_v[i];
-        if (!v->fm.active || !v->fm.held || v->sus || v->part != pt || v->fm.note != note) continue;
+        if (!v_active(v) || !v_held(v) || v->sus || v->part != pt || v_note(v) != note) continue;
         if (s_part[pt].pedal) v->sus = true;            /* the pedal keeps it held */
         else release(v);
     }
@@ -512,17 +648,27 @@ static void pedal(int pt, bool down)
             if (s_v[i].sus && s_v[i].part == pt) release(&s_v[i]);
 }
 
-static void bend(int pt, float ratio)
+/* the pitch bend: b -1..1 (FM sounds bend 2 semitones; an analogue sound by its own range) */
+static void bend(int pt, float b)
 {
+    const float ratio = exp2f(2.0f * b / 12.0f);
     s_part[pt].bend = ratio;
+    s_part[pt].ap.bend = b;
     for (int i = 0; i < SYNTH_VOICES; i++)
-        if (s_v[i].fm.active && s_v[i].part == pt) fm_voice_pitch(&s_v[i].fm, ratio);
+        if (!s_v[i].an && s_v[i].fm.active && s_v[i].part == pt) fm_voice_pitch(&s_v[i].fm, ratio);
+}
+
+static void wheel(int pt, int v)                        /* the mod wheel */
+{
+    fm_lfo_wheel_of(&s_part[pt].lfo, v);
+    s_part[pt].ap.wheel = (float)v / 127.0f;
 }
 
 static void all_off(void)
 {
     for (int i = 0; i < SYNTH_VOICES; i++)
-        if (s_v[i].fm.active && s_v[i].fm.held) release(&s_v[i]);
+        if (v_active(&s_v[i]) && v_held(&s_v[i])) release(&s_v[i]);
+    for (int pt = 0; pt < SYNTH_PARTS; pt++) s_part[pt].ap.nheld = 0;
 }
 
 static volatile bool s_knobs_elsewhere;
@@ -552,16 +698,21 @@ static void handle_part(int pt, const midi_msg_t *m)
         break;
     case MIDI_CC:
         if (m->d1 == 64) pedal(pt, m->d2 >= 64);
-        else if (m->d1 == 1) fm_lfo_wheel_of(&s_part[pt].lfo, m->d2);   /* the mod wheel: vibrato */
+        else if (m->d1 == 1) wheel(pt, m->d2);          /* the mod wheel: vibrato (and what an analogue sound gives it) */
         else if (knob(m->d1, m->d2)) break;             /* knobs 1-9: the macros and effects (every part's) */
         else if (m->d1 == 7 || m->d1 == 85) synth_set_master(m->d2);
         else if (m->d1 == 120 || m->d1 == 123) all_off();
         break;
-    case MIDI_BEND: {
-        int b = ((m->d2 << 7) | m->d1) - 8192;
-        bend(pt, exp2f(2.0f * b / 8192.0f / 12.0f));
+    case MIDI_BEND:
+        bend(pt, (float)(((m->d2 << 7) | m->d1) - 8192) / 8192.0f);
         break;
-    }
+    case MIDI_CHAN_PRESS:                               /* aftertouch: what an analogue sound gives it */
+        s_part[pt].ap.press = (float)m->d1 / 127.0f;
+        break;
+    case MIDI_POLY_PRESS:
+        for (int i = 0; i < SYNTH_VOICES; i++)
+            if (s_v[i].an && s_v[i].part == pt && s_v[i].a.gate && s_v[i].a.note == m->d1) s_v[i].a.press = (float)m->d2 / 127.0f;
+        break;
     default:
         break;
     }
@@ -575,15 +726,16 @@ static void handle_steps(const midi_msg_t *m) { handle_part(SYNTH_STEPS, m); }
  * hear is what goes in). A note off goes where its note on went; the pedal, the wheel and the bend
  * move across when the keyboard changes part. */
 static bool s_live_pedal;
-static int s_live_wheel;
-static float s_live_bend = 1.0f;
+static int s_live_wheel, s_live_press;
+static float s_live_bend;
 static void follow_live(void)
 {
     const int want = looper_capturing() ? SYNTH_LOOP : SYNTH_KEYS;
     if (want == s_live) return;
     if (s_live_pedal) { pedal(s_live, false); pedal(want, true); }
-    if (s_live_wheel) { fm_lfo_wheel_of(&s_part[s_live].lfo, 0); fm_lfo_wheel_of(&s_part[want].lfo, s_live_wheel); }
-    if (s_live_bend != 1.0f) { bend(s_live, 1.0f); bend(want, s_live_bend); }
+    if (s_live_wheel) { wheel(s_live, 0); wheel(want, s_live_wheel); }
+    if (s_live_bend != 0.0f) { bend(s_live, 0.0f); bend(want, s_live_bend); }
+    if (s_live_press) { s_part[s_live].ap.press = 0.0f; s_part[want].ap.press = (float)s_live_press / 127.0f; }
     s_live = want;
 }
 static void handle_keys(const midi_msg_t *m)
@@ -593,7 +745,8 @@ static void handle_keys(const midi_msg_t *m)
     if (t == MIDI_NOTE_ON || t == MIDI_NOTE_OFF) { handle_part(s_key_part[m->d1 & 127], m); return; }
     if (t == MIDI_CC && m->d1 == 64) s_live_pedal = m->d2 >= 64;
     else if (t == MIDI_CC && m->d1 == 1) s_live_wheel = m->d2;
-    else if (t == MIDI_BEND) s_live_bend = exp2f(2.0f * (((m->d2 << 7) | m->d1) - 8192) / 8192.0f / 12.0f);
+    else if (t == MIDI_BEND) s_live_bend = (float)(((m->d2 << 7) | m->d1) - 8192) / 8192.0f;
+    else if (t == MIDI_CHAN_PRESS) s_live_press = m->d1;
     handle_part(s_live, m);
 }
 
@@ -653,6 +806,7 @@ typedef struct {
 static render_ctx_t s_ctx[2];                           /* [0] the audio task's, [1] the helper's */
 static struct {
     fm_lfo_t (*snap)[SUBS_MAX];                         /* each part's LFO for each 32 samples */
+    an_ctrl_t (*actl)[SUBS_MAX];                        /* ... and what its analogue voices hear */
     uint8_t filt[SYNTH_PARTS][FP_COUNT];                /* each part's filter settings, for this block */
     int subs, nb;
     uint8_t a[SYNTH_VOICES], b[SYNTH_VOICES];           /* the voices for the audio task, and for the helper */
@@ -670,8 +824,23 @@ static void render_voices(render_ctx_t *x, const uint8_t *list, int count)
             memset(x->l[pt], 0, sizeof(x->l[pt]));
             memset(x->r[pt], 0, sizeof(x->r[pt]));
         }
-        const float *g = s_pan[v->fm.note & 127];       /* (placed by its key: the stereo spread) */
+        const float *g = s_pan[v_note(v) & 127];        /* (placed by its key: the stereo spread) */
         const uint8_t *fp = s_job.filt[pt];
+        if (v->an) {                                    /* analogue: the voice alone, (filtered,) then placed */
+            for (int sb = 0; sb < s_job.subs; sb++) {
+                memset(x->one, 0, sizeof(x->one));
+                if (!an_voice_render(&v->a, &s_job.actl[pt][sb], x->one)) break;
+                if (fp[FP_TYPE] != FILT_OFF) filter_run(&v->filt, fp, x->one, FM_BLOCK);
+                float *m = x->m[pt] + sb * FM_BLOCK, *l = x->l[pt] + sb * FM_BLOCK, *r = x->r[pt] + sb * FM_BLOCK;
+                for (int i = 0; i < FM_BLOCK; i++) {
+                    const float y = x->one[i];
+                    m[i] += y;
+                    l[i] += g[0] * y;
+                    r[i] += g[1] * y;
+                }
+            }
+            continue;
+        }
         for (int sb = 0; sb < s_job.subs; sb++) {
             v->fm.lfo = &s_job.snap[pt][sb];            /* its part's LFO as it was for these 32 samples */
             float *m = x->m[pt] + sb * FM_BLOCK, *l = x->l[pt] + sb * FM_BLOCK, *r = x->r[pt] + sb * FM_BLOCK;
@@ -759,14 +928,21 @@ void synth_render(float *L, float *R, int n)
     /* Each part's LFO for each 32 samples of this block, worked out first, so the voices can then be
      * rendered a whole block at a time, half of them on the other core (see render_voices). */
     static fm_lfo_t snap[SYNTH_PARTS][SUBS_MAX];
+    static an_ctrl_t actl[SYNTH_PARTS][SUBS_MAX];
+    const float vsemi = vibrato_cents() / 100.0f, vspeed = vib_speed();
     for (int sb = 0; sb < subs; sb++)
-        for (int pt = 0; pt < SYNTH_PARTS; pt++) { fm_lfo_block_of(&s_part[pt].lfo); snap[pt][sb] = s_part[pt].lfo; }
+        for (int pt = 0; pt < SYNTH_PARTS; pt++) {
+            fm_lfo_block_of(&s_part[pt].lfo);
+            snap[pt][sb] = s_part[pt].lfo;
+            if (ANALOGUE(pt)) an_part_block(&s_part[pt].ap, AN_SOUND(pt), vsemi, vspeed, &actl[pt][sb]);
+        }
     s_job.snap = snap;
+    s_job.actl = actl;
     s_job.subs = subs;
     memcpy(s_job.filt, s_filt, sizeof(s_filt));        /* (the same settings on both cores for the whole block) */
     int nb = 0, na = 0;
     for (int i = 0; i < SYNTH_VOICES; i++)              /* the sounding voices, shared out alternately */
-        if (s_v[i].fm.active) { if ((na + nb) & 1) s_job.b[nb++] = (uint8_t)i; else s_job.a[na++] = (uint8_t)i; }
+        if (v_active(&s_v[i])) { if ((na + nb) & 1) s_job.b[nb++] = (uint8_t)i; else s_job.a[na++] = (uint8_t)i; }
     s_job.nb = nb;
     const bool helped = nb > 0 && helper_start();       /* the other core takes the b list ... */
     if (!helped) {                                      /* ... or there's no other core (the PC): this one does both */
@@ -805,7 +981,8 @@ void synth_render(float *L, float *R, int n)
         static float dcx[3], dcy[3];
         bool dc = false;
         for (int pt = 0; pt < SYNTH_PARTS && !dc; pt++)
-            for (int op = 1; op <= FM_OPS; op++) if ((SLOT(pt)[fm_op_wave(op)] & 7) % 4 >= 2) dc = true;
+            if (!ANALOGUE(pt))
+                for (int op = 1; op <= FM_OPS; op++) if ((SLOT(pt)[fm_op_wave(op)] & 7) % 4 >= 2) dc = true;
         if (dc || dcy[0] != 0.0f || dcy[1] != 0.0f || dcy[2] != 0.0f) {
             float *const dch[3] = { mono, left, right };
             for (int c = 0; c < 3; c++) {
@@ -835,7 +1012,7 @@ void synth_render(float *L, float *R, int n)
         const fx_in_t in = { mono, left, right, ds, rs };
         fx_process(&in, 1, L + k, R + k, FM_BLOCK);     /* chorus, delay, reverb: stereo out */
     }
-    for (int i = 0; i < SYNTH_VOICES; i++) active += s_v[i].fm.active;
+    for (int i = 0; i < SYNTH_VOICES; i++) active += v_active(&s_v[i]);
     limit(L, R, n > LIM_MAX_BLOCK ? LIM_MAX_BLOCK : n);
     looper_click(L, R, n);                              /* the metronome, after the limiter: it never ducks the music */
     s_active = active;

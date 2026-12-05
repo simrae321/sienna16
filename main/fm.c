@@ -13,6 +13,7 @@
  * modulation sensitivity is this project's own choice (the published figures are rough there).
  * The code is this project's own. */
 #include "fm.h"
+#include "analog.h"
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
@@ -645,6 +646,7 @@ bool fm_voice_render(fm_voice_t *v, float *out) { return fm_voice_render_pan(v, 
 /* ------------------------------------------------------------ patches */
 void fm_patch_name(const uint8_t *patch, char *out, int cap)
 {
+    if (an_patch_is(patch)) { an_patch_name(patch, out, cap); return; }   /* an analogue sound's (analog.h): 16 characters */
     int n = 0;
     for (int i = 0; i < FM_NAME_LEN && n < cap - 1; i++) {
         char c = (char)patch[FM_NAME + i];

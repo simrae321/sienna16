@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /*
- * The patch banks to choose from (step 3). Bank 0 is the built-in sounds; after it come the banks
+ * The patch banks to choose from (step 3). Bank 0 is the built-in sounds, bank 1 the built-in analogue
+ * sounds (Amber 16's); after them come the banks
  * on the microSD card, sorted by name, from .syx files at the top of the card, in /sienna, and in
  * folders inside /sienna (one level down):
  *   - a .syx file holding a 32-voice bank is a bank, named after the file ("Brass/ROM2A");
@@ -33,7 +34,9 @@ typedef struct {
 
 /* Look at the card again. Returns the number of .syx files (0 with msg saying why, if no card). */
 int bank_scan(char *msg, int cap);
-int bank_count(void);                               /* the built-in bank, and the files */
+int bank_count(void);                               /* the built-in banks, and the files */
+#define BANK_ANALOGUE 1                             /* the built-in analogue sounds (Amber 16's, analog.h) */
+#define BANK_ANALOGUE_PATH "*analogue"              /* how it's remembered (no file has a name like it) */
 const char *bank_name(int i);                       /* "Built-in", or the file's name without .syx */
 const char *bank_path(int i);                       /* the file's path on the card, "" for the built-in */
 int bank_find(const char *path);                    /* by path; -1 if it's not there now */
