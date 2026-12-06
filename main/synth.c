@@ -792,15 +792,15 @@ static void handle_loop(const midi_msg_t *m)
 }
 static void handle_steps(const midi_msg_t *m) { handle_part(SYNTH_STEPS, m); }
 
-/* The keyboard: the Keys part, or the Loop part while the loop counts in or records, or the Steps
- * part while the steps' Rec is on (so what you hear is what goes in; the loop first). A note off goes where its note on went; the pedal, the wheel and the bend
+/* The keyboard: the part chosen on the screen, or the Loop part while the loop counts in or records,
+ * or the Steps part while the steps' Rec is on (so what you hear is what goes in; the loop first). A note off goes where its note on went; the pedal, the wheel and the bend
  * move across when the keyboard changes part. */
 static bool s_live_pedal;
 static int s_live_wheel, s_live_press;
 static float s_live_bend;
 static void follow_live(void)
 {
-    const int want = looper_capturing() ? SYNTH_LOOP : steps_recording() ? SYNTH_STEPS : SYNTH_KEYS;
+    const int want = looper_capturing() ? SYNTH_LOOP : steps_recording() ? SYNTH_STEPS : s_sel;
     if (want == s_live) return;
     if (s_live_pedal) { pedal(s_live, false); pedal(want, true); }
     if (s_live_wheel) { wheel(s_live, 0); wheel(want, s_live_wheel); }
