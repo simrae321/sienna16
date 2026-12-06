@@ -60,7 +60,8 @@ Rec takes the key itself. The chord is kept for next time. (The version is now a
 **Effects kept with a sound:** on the Sound & Effects page, Keep with sound keeps the sound controls
 and effects (chorus, delay, reverb, colour and motion; not the click guard, the levels or the
 arpeggiator) with the sound the part shows, in `sienna/Sound effects.txt` on the card; choosing that
-sound again brings them back. Forget lets them go. Sounds with nothing kept leave the effects as they are.
+sound again brings them back (with the part's filter, kept too). Forget lets them go. Choosing any
+sound puts the sound controls and that part's filter back to the patch as it is; the effects stay.
 
 **Performances:** the Performances button on the sound panel opens 32 slots, kept in
 `sienna/Performances.txt` on the card. Save here keeps the whole set-up: the three parts' sounds (by

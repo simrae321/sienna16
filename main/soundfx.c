@@ -41,7 +41,15 @@ typedef struct {
     char key[KEY_LEN];
     uint8_t v[SET_COUNT];
     bool given[SET_COUNT];
+    uint8_t filt[FP_COUNT];
+    bool has_filt;
 } entry_t;
+static const char *const s_fkey[FP_COUNT] = {
+    [FP_TYPE] = "filter_type", [FP_CUTOFF] = "filter_cutoff", [FP_RESO] = "filter_resonance",
+    [FP_ENV] = "filter_envelope", [FP_ATTACK] = "filter_attack", [FP_DECAY] = "filter_decay",
+    [FP_SUSTAIN] = "filter_sustain", [FP_RELEASE] = "filter_release", [FP_KEY] = "filter_keytrack",
+    [FP_VEL] = "filter_velocity",
+};
 static entry_t *s_e;
 static int s_n;
 
@@ -91,11 +99,14 @@ void sfx_load(void)
         if (!e || !eq) continue;
         *eq = 0;
         const char *k = trim(l);
+        const long x = strtol(trim(eq + 1), NULL, 10);
+        const uint8_t xv = (uint8_t)(x < 0 ? 0 : x > 127 ? 127 : x);
         for (int id = 0; id < SET_COUNT; id++)
-            if (s_key[id] && !strcmp(k, s_key[id])) {
-                const long x = strtol(trim(eq + 1), NULL, 10);
-                e->v[id] = (uint8_t)(x < 0 ? 0 : x > 127 ? 127 : x);
-                e->given[id] = true;
+            if (s_key[id] && !strcmp(k, s_key[id])) { e->v[id] = xv; e->given[id] = true; }
+        for (int i = 0; i < FP_COUNT; i++)                  /* (a filter given: all of it, defaults for any left out) */
+            if (!strcmp(k, s_fkey[i])) {
+                if (!e->has_filt) { memcpy(e->filt, FILT_DEFAULTS, FP_COUNT); e->has_filt = true; }
+                e->filt[i] = xv;
             }
     }
     fclose(f);
@@ -107,7 +118,8 @@ static int find(const char *key)
     return -1;
 }
 
-bool sfx_find(const char *bank, int slot, const char *name, uint8_t v[SET_COUNT], bool given[SET_COUNT])
+bool sfx_find(const char *bank, int slot, const char *name, uint8_t v[SET_COUNT], bool given[SET_COUNT],
+              uint8_t filt[FP_COUNT], bool *has_filt)
 {
     char k[KEY_LEN];
     make_key(k, bank, slot, name);
@@ -115,6 +127,8 @@ bool sfx_find(const char *bank, int slot, const char *name, uint8_t v[SET_COUNT]
     if (i < 0) return false;
     if (v) memcpy(v, s_e[i].v, SET_COUNT);
     if (given) memcpy(given, s_e[i].given, sizeof(s_e[i].given));
+    if (filt) memcpy(filt, s_e[i].filt, FP_COUNT);
+    if (has_filt) *has_filt = s_e[i].has_filt;
     return true;
 }
 
@@ -129,6 +143,7 @@ static bool write_all(char *msg, int cap)
         ok = fprintf(f, "\n[%s]\n", s_e[i].key) > 0;
         for (int id = 0; id < SET_COUNT && ok; id++)
             if (s_key[id] && s_e[i].given[id]) ok = fprintf(f, "%s = %d\n", s_key[id], s_e[i].v[id]) > 0;
+        for (int k = 0; k < FP_COUNT && ok && s_e[i].has_filt; k++) ok = fprintf(f, "%s = %d\n", s_fkey[k], s_e[i].filt[k]) > 0;
     }
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); snprintf(msg, (size_t)cap, "Couldn't write to the card"); return false; }
@@ -137,7 +152,8 @@ static bool write_all(char *msg, int cap)
     return true;
 }
 
-bool sfx_keep(const char *bank, int slot, const char *name, const uint8_t v[SET_COUNT], char *msg, int cap)
+bool sfx_keep(const char *bank, int slot, const char *name, const uint8_t v[SET_COUNT], const uint8_t filt[FP_COUNT],
+              char *msg, int cap)
 {
     if (!s_e) sfx_load();
     if (!s_e) { snprintf(msg, (size_t)cap, "No room"); return false; }
@@ -152,6 +168,7 @@ bool sfx_keep(const char *bank, int slot, const char *name, const uint8_t v[SET_
     }
     for (int id = 0; id < SET_COUNT; id++)
         if (s_key[id]) { s_e[i].v[id] = v[id]; s_e[i].given[id] = true; }
+    if (filt) { memcpy(s_e[i].filt, filt, FP_COUNT); s_e[i].has_filt = true; }
     if (!write_all(msg, cap)) return false;
     snprintf(msg, (size_t)cap, "Kept with %s", name);
     return true;

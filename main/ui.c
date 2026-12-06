@@ -431,17 +431,25 @@ static void controls_to_patch(void)
     for (size_t i = 0; i < sizeof(macros); i++) synth_set(macros[i], synth_default(macros[i]));
 }
 
-/* Choosing a sound puts the sound controls back to the patch as it is, then brings back any effects
- * (and controls) kept with it (soundfx.h). Not at start-up, where they come back as they were left. */
+/* the part's filter back to how it starts: off, its settings the defaults */
+static void filter_to_patch(int part)
+{
+    for (int i = 0; i < FP_COUNT; i++) synth_filter_set(part, i, FILT_DEFAULTS[i]);
+}
+
+/* Choosing a sound puts the sound controls and the part's filter back to the patch as it is, then
+ * brings back any effects (controls, filter) kept with it (soundfx.h). Not at start-up, where they
+ * come back as they were left. */
 static bool s_recall_fx;
 static void recall_effects(void)
 {
     char nm[AN_NAME_LEN + 4];
-    uint8_t v[SET_COUNT];
-    bool given[SET_COUNT];
+    uint8_t v[SET_COUNT], filt[FP_COUNT];
+    bool given[SET_COUNT], has_filt;
     fm_patch_name(s_voice, nm, sizeof(nm));
-    if (!sfx_find(bank_path(s_bank), s_patch, nm, v, given)) return;
+    if (!sfx_find(bank_path(s_bank), s_patch, nm, v, given, filt, &has_filt)) return;
     for (int id = 0; id < SET_COUNT; id++) if (given[id]) synth_set(id, v[id]);
+    if (has_filt) for (int i = 0; i < FP_COUNT; i++) synth_filter_set(s_sel, i, filt[i]);
 }
 
 static void choose_voice(int i)
@@ -451,7 +459,7 @@ static void choose_voice(int i)
     memcpy(s_voice, s_cur->voice[s_patch], FM_VOICE_SIZE);
     s_edited = false;
     s_voice_waiting = !synth_set_patch_part(s_sel, s_voice);
-    if (s_recall_fx) { controls_to_patch(); recall_effects(); }
+    if (s_recall_fx) { controls_to_patch(); filter_to_patch(s_sel); recall_effects(); }
     show_patch();
     save_later();
 }
@@ -1230,15 +1238,16 @@ static void mix_open(lv_event_t *e)
 static void fx_keep_show(const char *msg)
 {
     if (!s_keep_lbl) return;
-    char nm[AN_NAME_LEN + 4], b[160];
+    char nm[AN_NAME_LEN + 4], b[240];
     fm_patch_name(s_voice, nm, sizeof(nm));
-    uint8_t v[SET_COUNT];
-    bool given[SET_COUNT];
-    const bool kept = sfx_find(bank_path(s_bank), s_patch, nm, v, given);
+    uint8_t v[SET_COUNT], filt[FP_COUNT];
+    bool given[SET_COUNT], has_filt = false;
+    const bool kept = sfx_find(bank_path(s_bank), s_patch, nm, v, given, filt, &has_filt);
     bool same = kept;
     for (int id = 0; id < SET_COUNT && same; id++) if (given[id] && synth_get(id) != v[id]) same = false;
+    for (int i = 0; i < FP_COUNT && same && has_filt; i++) if (synth_filter_get(s_sel, i) != filt[i]) same = false;
     if (msg) snprintf(b, sizeof(b), "%s", msg);
-    else if (!kept) snprintf(b, sizeof(b), "Choosing a sound puts the sound controls back to its patch; the effects stay. Keep with sound: all these come back whenever %s is chosen.", nm);
+    else if (!kept) snprintf(b, sizeof(b), "Choosing a sound puts the sound controls and the part's filter back to its patch; the effects stay. Keep with sound: all these (and the filter) come back whenever %s is chosen.", nm);
     else if (same) snprintf(b, sizeof(b), "Kept with %s: they come back whenever it's chosen.", nm);
     else snprintf(b, sizeof(b), "Kept with %s, but changed since: Keep with sound again to keep these.", nm);
     lv_label_set_text(s_keep_lbl, b);
@@ -1255,7 +1264,9 @@ static void fx_keep_cb(lv_event_t *e)
     fm_patch_name(s_voice, nm, sizeof(nm));
     uint8_t v[SET_COUNT];
     for (int id = 0; id < SET_COUNT; id++) v[id] = (uint8_t)synth_get(id);
-    const bool ok = sfx_keep(bank_path(s_bank), s_patch, nm, v, msg, sizeof(msg));
+    uint8_t filt[FP_COUNT];                         /* (and the part's filter) */
+    for (int i = 0; i < FP_COUNT; i++) filt[i] = (uint8_t)synth_filter_get(s_sel, i);
+    const bool ok = sfx_keep(bank_path(s_bank), s_patch, nm, v, filt, msg, sizeof(msg));
     fx_keep_show(ok ? NULL : msg);
 }
 static void fx_forget_cb(lv_event_t *e)
