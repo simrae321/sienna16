@@ -38,6 +38,7 @@ typedef struct {
 /* Look at the card again. Returns the number of .syx files (0 with msg saying why, if no card). */
 int bank_scan(char *msg, int cap);
 int bank_count(void);                               /* the built-in banks, and the files */
+bool bank_card(char *msg, int cap);                 /* the card mounted (it stays so): false, and why, if not */
 #define BANK_ANALOGUE 1                             /* the built-in analogue sounds (Amber 16's, analog.h) */
 #define BANK_ANALOGUE_PATH "*analogue"              /* how it's remembered (no file has a name like it) */
 #define BANK_STRINGS 2                              /* the built-in strings sounds (pluck.h) */

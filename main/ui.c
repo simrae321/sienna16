@@ -31,6 +31,7 @@
 #include "pluck.h"
 #include "pluck_ui.h"
 #include "chordmem.h"
+#include "soundfx.h"
 #include "arp_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
@@ -422,6 +423,19 @@ static void show_patch(void)
     lv_label_set_text(s_palg, b);
 }
 
+/* effects kept with a sound (soundfx.h): brought back when the sound is chosen (not at start-up,
+ * where the effects come back as they were left) */
+static bool s_recall_fx;
+static void recall_effects(void)
+{
+    char nm[AN_NAME_LEN + 4];
+    uint8_t v[SET_COUNT];
+    bool given[SET_COUNT];
+    fm_patch_name(s_voice, nm, sizeof(nm));
+    if (!sfx_find(bank_path(s_bank), s_patch, nm, v, given)) return;
+    for (int id = 0; id < SET_COUNT; id++) if (given[id]) synth_set(id, v[id]);
+}
+
 static void choose_voice(int i)
 {
     const int n = s_cur->voices > 0 ? s_cur->voices : 1;
@@ -429,6 +443,7 @@ static void choose_voice(int i)
     memcpy(s_voice, s_cur->voice[s_patch], FM_VOICE_SIZE);
     s_edited = false;
     s_voice_waiting = !synth_set_patch_part(s_sel, s_voice);
+    if (s_recall_fx) recall_effects();
     show_patch();
     save_later();
 }
@@ -471,6 +486,7 @@ static void show_card(bool found, const char *msg)
 
 static void check_card(lv_event_t *e)
 {
+    sfx_load();                                     /* (the effects kept with sounds: perhaps another card's) */
     (void)e;
     char path[200], msg[64];
     snprintf(path, sizeof(path), "%s", bank_path(s_bank));
@@ -959,6 +975,8 @@ static void level_cb(lv_event_t *e)
 }
 
 /* from refresh(): the knobs may have moved something; keep it a few seconds after the last change */
+static lv_obj_t *s_keep_btn, *s_forget_btn, *s_keep_lbl;   /* (the Effects page's Keep with sound) */
+static void fx_keep_show(const char *msg);
 static void fx_follow(void)
 {
     static float tempo;                             /* (a synced delay's time follows the tempo) */
@@ -966,6 +984,7 @@ static void fx_follow(void)
     unsigned c = synth_settings_changed();
     if (c == s_fx_seen) return;
     s_fx_seen = c;
+    fx_keep_show(NULL);                             /* (kept, or changed since?) */
     for (int i = 0; i < SET_COUNT; i++) fx_show(i);
     for (int k = 0; k < 9; k++) strip_show(k);
     for (int k = 0; k < LEVELS; k++) level_show(k);
@@ -1019,6 +1038,7 @@ static void fx_close(lv_event_t *e)
     lv_obj_delete(s_fxpage);
     s_fxpage = NULL;
     s_guard_sw = s_sync_sw = NULL;
+    s_keep_btn = s_forget_btn = s_keep_lbl = NULL;
     memset(s_rtype_bt, 0, sizeof(s_rtype_bt));
     memset(s_fx_val, 0, sizeof(s_fx_val));
     memset(s_fx_sl, 0, sizeof(s_fx_sl));
@@ -1141,6 +1161,47 @@ static void mix_open(lv_event_t *e)
     lv_obj_set_style_text_line_space(n, 6, 0);
 }
 
+/* Keep with sound: these settings kept with the sound the part shows, on the card (soundfx.h) */
+static void fx_keep_show(const char *msg)
+{
+    if (!s_keep_lbl) return;
+    char nm[AN_NAME_LEN + 4], b[160];
+    fm_patch_name(s_voice, nm, sizeof(nm));
+    uint8_t v[SET_COUNT];
+    bool given[SET_COUNT];
+    const bool kept = sfx_find(bank_path(s_bank), s_patch, nm, v, given);
+    bool same = kept;
+    for (int id = 0; id < SET_COUNT && same; id++) if (given[id] && synth_get(id) != v[id]) same = false;
+    if (msg) snprintf(b, sizeof(b), "%s", msg);
+    else if (!kept) snprintf(b, sizeof(b), "The same for every sound. Keep with sound: these come back whenever %s is chosen.", nm);
+    else if (same) snprintf(b, sizeof(b), "Kept with %s: they come back whenever it's chosen.", nm);
+    else snprintf(b, sizeof(b), "Kept with %s, but changed since: Keep with sound again to keep these.", nm);
+    lv_label_set_text(s_keep_lbl, b);
+    lv_obj_set_style_text_color(s_keep_lbl, lv_color_hex(kept && same ? C_ACCENT : C_DIM), 0);
+    if (kept) lv_obj_remove_state(s_forget_btn, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_forget_btn, LV_STATE_DISABLED);
+    lv_obj_set_style_bg_color(s_keep_btn, lv_color_hex(kept && same ? C_ACCENT : C_KEY), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(s_keep_btn, 0), lv_color_hex(kept && same ? C_BG : C_TEXT), 0);
+}
+static void fx_keep_cb(lv_event_t *e)
+{
+    (void)e;
+    char nm[AN_NAME_LEN + 4], msg[96];
+    fm_patch_name(s_voice, nm, sizeof(nm));
+    uint8_t v[SET_COUNT];
+    for (int id = 0; id < SET_COUNT; id++) v[id] = (uint8_t)synth_get(id);
+    const bool ok = sfx_keep(bank_path(s_bank), s_patch, nm, v, msg, sizeof(msg));
+    fx_keep_show(ok ? NULL : msg);
+}
+static void fx_forget_cb(lv_event_t *e)
+{
+    (void)e;
+    char nm[AN_NAME_LEN + 4], msg[96];
+    fm_patch_name(s_voice, nm, sizeof(nm));
+    const bool ok = sfx_forget(bank_path(s_bank), s_patch, nm, msg, sizeof(msg));
+    fx_keep_show(ok ? NULL : msg);
+}
+
 static void fx_open(lv_event_t *e)
 {
     (void)e;
@@ -1149,7 +1210,11 @@ static void fx_open(lv_event_t *e)
     lv_obj_add_flag(s_fxpage, LV_OBJ_FLAG_CLICKABLE);       /* nothing underneath is touched */
     lv_obj_t *t = kit_text(s_fxpage, 16, 16, &lv_font_montserrat_28, C_ACCENT, "SOUND & EFFECTS");
     lv_obj_set_style_text_letter_space(t, 2, 0);
-    kit_text(s_fxpage, 380, 24, &lv_font_montserrat_16, C_DIM, "The same for every patch");
+    s_keep_btn = kit_button(s_fxpage, 360, 10, 150, 44, "Keep with sound", fx_keep_cb, NULL);
+    s_forget_btn = kit_button(s_fxpage, 516, 10, 96, 44, "Forget", fx_forget_cb, NULL);
+    s_keep_lbl = kit_text(s_fxpage, 16, 52, &lv_font_montserrat_12, C_DIM, "");
+    lv_obj_set_width(s_keep_lbl, 1000);
+    fx_keep_show(NULL);
     kit_button(s_fxpage, 1024 - 12 - 120, 10, 120, 44, "Done", fx_close, NULL);
     kit_button(s_fxpage, 1024 - 12 - 120 - 10 - 190, 10, 190, 44, "Colour & Motion", mix_open, NULL);
     const int c1 = 16, c2 = 268, c3 = 520, c4 = 772, y0 = 76, row = 70;
@@ -1413,6 +1478,7 @@ void ui_start(void)
     steps_ui_load();                                /* and the step patterns */
     filter_ui_load();                               /* and the parts' filters */
     s_fx_seen = s_fx_saved = synth_settings_changed();
+    sfx_load();                                     /* the effects kept with sounds */
     ui_lock(-1);
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
@@ -1542,6 +1608,7 @@ void ui_start(void)
         kit_text(scr, s_stat_x[i] - 13, 556, &lv_font_montserrat_16, 0x5A646E, "|");
     }
 
+    s_recall_fx = true;                                 /* from now on, choosing a sound brings back its effects */
     s_m.changes = 1;                                    /* draw it all once */
     lv_timer_create(refresh, 16, NULL);
 #ifdef ESP_PLATFORM

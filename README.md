@@ -57,6 +57,11 @@ its lowest note on the key pressed (up to 8 notes). Tap Chord with no keys down 
 again. The arpeggiator, the loop recorder and the parts all get the chord's notes; the step sequencer's
 Rec takes the key itself. The chord is kept for next time. (The version is now at the bottom.)
 
+**Effects kept with a sound:** on the Sound & Effects page, Keep with sound keeps the sound controls
+and effects (chorus, delay, reverb, colour and motion; not the click guard, the levels or the
+arpeggiator) with the sound the part shows, in `sienna/Sound effects.txt` on the card; choosing that
+sound again brings them back. Forget lets them go. Sounds with nothing kept leave the effects as they are.
+
 **The arpeggiator:** the Arp button opens Amber 16's arpeggiator: hold a chord and it plays the notes
 one at a time (up, down, up and down, at random or as played), over 1-4 octaves, at a note value from
 1/4 to 1/32 and a note length of its own, with latch. It runs at the loop's tempo, on the transport's
