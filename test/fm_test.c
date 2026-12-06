@@ -505,6 +505,36 @@ int main(void)
         free(w);
     }
 
+    /* ---- the same note again while it sounds: with key sync on, the phases carry on (no jump in the
+     *      wave, no click); once it has died away, key sync starts them afresh as ever */
+    {
+        uint8_t tp[FM_VOICE_SIZE];
+        patches_get(0, tp);                     /* TINE PIANO: key sync on */
+        CHECK(tp[FM_OKS] == 1);
+        fm_voice_t w;
+        memset(&w, 0, sizeof(w));
+        float o[FM_BLOCK];
+        fm_voice_on(&w, tp, 60, 100);
+        for (int b = 0; b < 40; b++) { memset(o, 0, sizeof(o)); fm_voice_render(&w, o); }
+        uint32_t ph[FM_OPS];
+        for (int k = 0; k < FM_OPS; k++) ph[k] = w.op[k].phase;
+        fm_voice_off(&w);
+        fm_voice_on(&w, tp, 60, 100);           /* a quick repeat */
+        bool kept = true;
+        for (int k = 0; k < FM_OPS; k++) if (w.op[k].phase != ph[k]) kept = false;
+        CHECK(kept);
+        fm_voice_off(&w);
+        for (int b = 0; b < SECS(3) && w.active; b++) { memset(o, 0, sizeof(o)); fm_voice_render(&w, o); }
+        w.active = true;                        /* (died away, but taken again before it was let go) */
+        bool quiet = true;
+        for (int k = 0; k < FM_OPS; k++) if (w.op[k].gain > 0) quiet = false;
+        fm_voice_on(&w, tp, 60, 100);
+        bool afresh = true;
+        for (int k = 0; k < FM_OPS; k++) if (w.op[k].phase != 0) afresh = false;
+        CHECK(!quiet || afresh);
+        printf("a quick repeat: phases %s; after dying away: %s\n", kept ? "carry on" : "JUMP", afresh ? "afresh" : "carry on");
+    }
+
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

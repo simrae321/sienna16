@@ -438,6 +438,10 @@ static void op_setup(fm_op_t *o, const uint8_t *p, int n, int vel)
 void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel)
 {
     const bool fresh = !v->active;
+    /* the same note again while it still sounds: its operators' phases left where they are, whatever
+     * the patch's key sync, or their waves would jump (a click on every quick repeat) */
+    bool quiet = true;
+    for (int k = 0; k < FM_OPS && !fresh; k++) if (v->op[k].gain >= (int32_t)GAIN_QUIET) quiet = false;
     v->patch = patch;
     v->note = note;
     v->vel = vel;
@@ -449,7 +453,7 @@ void fm_voice_on(fm_voice_t *v, const uint8_t *patch, int note, int vel)
         fm_op_t *o = &v->op[k];
         const uint8_t *p = patch + fm_op_offset(k + 1, 0);
         if (fresh) { o->env.level = 0.0f; o->gain = 0; }
-        if (fresh || patch[FM_OKS]) o->phase = 0;
+        if (fresh || (patch[FM_OKS] && quiet)) o->phase = 0;
         op_setup(o, p, n, vel);
         o->inc = to_inc(o->base_inc);
         env_stage(&o->env, p, 0);
