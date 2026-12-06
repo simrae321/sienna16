@@ -282,7 +282,11 @@ bool filter_ui_control(int cc, int v)
 void filter_ui_tick(void)
 {
     const unsigned c = synth_filter_changes();
-    if (c != s_seen_changes) { s_seen_changes = c; s_changed_at = lv_tick_get(); }
+    if (c != s_seen_changes) {
+        s_seen_changes = c;
+        s_changed_at = lv_tick_get();
+        if (s_page) show();                     /* (changed from elsewhere too: a new sound, a performance) */
+    }
     if (c != s_saved_changes && lv_tick_elaps(s_changed_at) > 2000) save();
     const int sel = synth_selected_part();
     if (s_page && sel != s_followed) { s_followed = s_part = sel; show(); }   /* (the KeyLab's part button) */
