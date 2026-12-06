@@ -7,6 +7,7 @@
  * button on the main page shows the loop's state and opens it. */
 #include "loop_ui.h"
 #include "looper.h"
+#include "loopfile.h"
 #include "ui_kit.h"
 #include <stdio.h>
 #include <string.h>
@@ -260,12 +261,113 @@ static void click_cb(lv_event_t *e)
     settings_changed();
 }
 
+/* ------------------------------------------------------------ the loop on the card (loopfile.h) */
+static void show_settings(void);
+static lv_obj_t *s_note, *s_ov, *s_ta;
+static char (*s_names)[LOOPFILE_NAME];
+static char s_asked[LOOPFILE_NAME];             /* a name already on the card: ticked once, to save over it */
+static void note(const char *t, bool warn)
+{
+    if (!s_note) return;
+    lv_label_set_text(s_note, t);
+    lv_obj_set_style_text_color(s_note, lv_color_hex(warn ? C_ACCENT : C_OK), 0);
+}
+static void ov_close(void) { if (s_ov) { lv_obj_delete(s_ov); s_ov = s_ta = NULL; } }
+static void ov_cancel(lv_event_t *e) { (void)e; ov_close(); }
+static lv_obj_t *ov_open(const char *title, const char *sub)
+{
+    ov_close();
+    s_ov = kit_box(s_page, 0, 0, 1024, 600, C_BG);
+    lv_obj_add_flag(s_ov, LV_OBJ_FLAG_CLICKABLE);
+    kit_text(s_ov, 16, 16, &lv_font_montserrat_28, C_ACCENT, title);
+    lv_obj_t *s = kit_text(s_ov, 16, 56, &lv_font_montserrat_16, C_DIM, sub);
+    lv_obj_set_width(s, 860);
+    kit_button(s_ov, 1024 - 12 - 120, 10, 120, 44, "Cancel", ov_cancel, NULL);
+    return s;
+}
+
+static void save_done(lv_event_t *e)
+{
+    const lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_CANCEL) { ov_close(); return; }
+    if (c != LV_EVENT_READY) return;
+    char name[LOOPFILE_NAME];
+    snprintf(name, sizeof(name), "%s", lv_textarea_get_text(s_ta));
+    if (loopfile_exists(name) && strcmp(name, s_asked)) {   /* already there: once more to save over it */
+        snprintf(s_asked, sizeof(s_asked), "%s", name);
+        lv_label_set_text(lv_obj_get_child(s_ov, 1), "That name is on the card already: the tick again saves over it.");
+        lv_obj_set_style_text_color(lv_obj_get_child(s_ov, 1), lv_color_hex(C_ACCENT), 0);
+        return;
+    }
+    char msg[96];
+    const bool ok = loopfile_save(name, msg, sizeof(msg));
+    ov_close();
+    note(msg, !ok);
+}
+static void save_cb(lv_event_t *e)
+{
+    (void)e;
+    loop_status_t st;
+    looper_status(&st);
+    if (!st.events) { note("Nothing recorded yet", true); return; }
+    ov_open("SAVE THE LOOP", "As a MIDI file in sienna/Loops on the card (a DAW can open it). The tick saves; the cross doesn't.");
+    s_asked[0] = 0;
+    char name[LOOPFILE_NAME];
+    for (int i = 1; i < 1000; i++) { snprintf(name, sizeof(name), "Loop %d", i); if (!loopfile_exists(name)) break; }
+    s_ta = lv_textarea_create(s_ov);
+    lv_obj_set_pos(s_ta, 212, 90);
+    lv_obj_set_size(s_ta, 600, 56);
+    lv_textarea_set_one_line(s_ta, true);
+    lv_textarea_set_max_length(s_ta, 32);
+    lv_obj_set_style_text_font(s_ta, &lv_font_montserrat_28, 0);
+    lv_textarea_set_text(s_ta, name);
+    lv_obj_t *kb = lv_keyboard_create(s_ov);
+    lv_obj_set_size(kb, 1024, 420);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_textarea(kb, s_ta);
+    lv_obj_add_event_cb(kb, save_done, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(kb, save_done, LV_EVENT_CANCEL, NULL);
+}
+
+static void file_tap(lv_event_t *e)
+{
+    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+    char msg[120];
+    const bool ok = loopfile_load(s_names[i], msg, sizeof(msg));
+    ov_close();
+    note(msg, !ok);
+    if (ok) { settings_changed(); show_settings(); }   /* (its bars, beats and tempo: shown and kept) */
+}
+static void open_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_names) s_names = lv_malloc(sizeof(*s_names) * LOOPFILE_MAX);
+    const int n = s_names ? loopfile_list(s_names, LOOPFILE_MAX) : 0;
+    char sub[120];
+    if (n) snprintf(sub, sizeof(sub), "The .mid files in sienna/Loops: tap one to load it in place of the loop (and its tempo, bars and beats).");
+    else snprintf(sub, sizeof(sub), "No .mid files in sienna/Loops on the card yet: Save puts the loop there, and a DAW's can go there too.");
+    ov_open("OPEN A LOOP", sub);
+    lv_obj_t *list = lv_obj_create(s_ov);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 12, 90);
+    lv_obj_set_size(list, 1000, 500);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    const int cw = (1000 - 3 * 8) / 4, ch = 50;
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *bt = kit_button(list, (i % 4) * (cw + 8), (i / 4) * (ch + 6), cw, ch, s_names[i], file_tap, (void *)(intptr_t)i);
+        lv_obj_t *l = lv_obj_get_child(bt, 0);
+        lv_obj_set_width(l, cw - 16);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    }
+}
+
 static void done_cb(lv_event_t *e)
 {
     (void)e;
     if (!s_page) return;
     lv_obj_delete(s_page);
     s_page = s_roll = s_head = s_state = s_where = s_info = NULL;   /* (all on the page) */
+    s_note = s_ov = s_ta = NULL;
     if (s_roll_buf) { lv_draw_buf_destroy(s_roll_buf); s_roll_buf = NULL; }
     s_clear_armed = false;
 }
@@ -294,6 +396,11 @@ static void page_open(lv_event_t *e)
     s_state = kit_text(s_page, 120, 22, &lv_font_montserrat_22, C_TEXT, "");
     s_where = kit_text(s_page, 420, 22, &lv_font_montserrat_22, C_TEXT, "");
     kit_button(s_page, 1024 - 12 - 120, 10, 120, 44, "Done", done_cb, NULL);
+    kit_button(s_page, 1024 - 12 - 120 - 8 - 110, 10, 110, 44, "Save", save_cb, NULL);
+    kit_button(s_page, 1024 - 12 - 120 - 8 - 110 - 8 - 110, 10, 110, 44, "Open", open_cb, NULL);
+    s_note = kit_text(s_page, 16, 52, &lv_font_montserrat_12, C_OK, "");
+    lv_obj_set_width(s_note, 640);
+    lv_label_set_long_mode(s_note, LV_LABEL_LONG_DOT);
     s_info = kit_text(s_page, 16, 72, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_width(s_info, 992);
     lv_label_set_long_mode(s_info, LV_LABEL_LONG_CLIP);
@@ -354,7 +461,8 @@ static void page_open(lv_event_t *e)
     lv_obj_t *n = kit_text(s_page, 16, 486, &lv_font_montserrat_12, C_DIM,
         "Record: one bar of count-in, then the first time round makes the loop; after that it plays. Record while it plays\n"
         "adds a layer on top, until you press Record again. Play on its own is a click track. Undo takes off the last layer.\n"
-        "Quantise moves the notes you record to the nearest eighth or sixteenth. The loop keeps playing when this page is closed.");
+        "Quantise moves the notes you record to the nearest eighth or sixteenth. The loop keeps playing when this page is closed.\n"
+        "Save keeps the loop as a MIDI file in sienna/Loops on the card (a DAW can open it); Open brings one back, a DAW's too.");
     lv_obj_set_style_text_line_space(n, 6, 0);
     show_settings();
     loop_ui_tick();
