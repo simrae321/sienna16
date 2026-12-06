@@ -1728,20 +1728,19 @@ void ui_start(void)
 
     /* the parts' levels, each in its part's colour */
     for (int k = 0; k < LEVELS; k++) {
-        const int gx = 16 + k * 250, y = 486;
+        const int gx = 16 + k * 250, y = 478;           /* the name, its level under it, then the slider */
         static const char *const nm[LEVELS] = { "KEYS", "LOOP", "STEPS", "DRUMS" };
         const uint32_t col = k < SYNTH_PARTS ? PART_COLOUR[k] : C_OK;
         kit_text(scr, gx, y, &lv_font_montserrat_12, col, nm[k]);
-        s_lvl_sl[k] = kit_slider(scr, gx + 60, y + 6, 116, 0, 127, synth_get(level_id(k)), level_cb);
+        s_lvl_sl[k] = kit_slider(scr, gx + 72, y + 16, 156, 0, 127, synth_get(level_id(k)), level_cb);
         lv_obj_set_height(s_lvl_sl[k], 5);
         lv_obj_set_style_pad_all(s_lvl_sl[k], 4, LV_PART_KNOB);
         lv_obj_set_style_bg_color(s_lvl_sl[k], lv_color_hex(col), LV_PART_INDICATOR);
         lv_obj_set_ext_click_area(s_lvl_sl[k], 14);
         lv_obj_remove_event_cb(s_lvl_sl[k], level_cb);
         lv_obj_add_event_cb(s_lvl_sl[k], level_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
-        s_lvl_v[k] = kit_text(scr, gx + 180, y, &lv_font_montserrat_12, C_TEXT, "");
-        lv_obj_set_width(s_lvl_v[k], 50);
-        lv_obj_set_style_text_align(s_lvl_v[k], LV_TEXT_ALIGN_RIGHT, 0);
+        s_lvl_v[k] = kit_text(scr, gx, y + 17, &lv_font_montserrat_16, C_TEXT, "");
+        lv_obj_set_width(s_lvl_v[k], 66);
         level_show(k);
     }
 
