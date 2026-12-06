@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /*
- * The step sequencer (from Amber 16's): 8 patterns of up to 16 steps, in 16th notes. Each step is a
+ * The step sequencer (from Amber 16's): 8 patterns of up to 32 steps (two bars), in 16th notes. Each step is a
  * note or a rest, and can be accented (played harder) or tied (held into the next step). Each pattern
  * keeps its own length, note length and swing.
  *
@@ -26,13 +26,13 @@
 #include "midi.h"
 #include "looper.h"
 
-#define STEPS_MAX      16
+#define STEPS_MAX      32          /* (16 until format 3: patterns kept before load into the first 16) */
 #define STEPS_PATTERNS 8
 
 enum { ST_ON = 1, ST_ACCENT = 2, ST_TIE = 4 };
 typedef struct { uint8_t note, flags; } step_t;
 typedef struct {
-    uint8_t len;            /* 1..16 */
+    uint8_t len;            /* 1..STEPS_MAX */
     uint8_t gate;           /* 10..100 % of a step */
     uint8_t swing;          /* 50..75 %: how much of each pair of steps the first gets */
     uint8_t spare;
@@ -41,7 +41,10 @@ typedef struct {
     uint16_t drums[STEPS_MAX];
     uint16_t drum_acc[STEPS_MAX];
 } pattern_t;
-#define STEPS_PATTERN_V1_SIZE (4 + 2 * STEPS_MAX)       /* a pattern as kept before the drums: the start of one */
+#define STEPS_V2_MAX 16                                  /* the steps a pattern had before 32 */
+#define STEPS_PATTERN_V1_SIZE (4 + 2 * STEPS_V2_MAX)    /* a pattern as kept before the drums: its header and 16 steps */
+#define STEPS_PATTERN_V2_SIZE (4 + 6 * STEPS_V2_MAX)    /* ... and with the drums, before 32 steps */
+void steps_from_v2(pattern_t *p, const uint8_t *v2, bool drums);   /* one of those, into a pattern (the rest empty) */
 typedef void (*steps_drum_out_t)(int drum, uint8_t velocity);
 
 /* the audio task */

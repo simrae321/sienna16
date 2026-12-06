@@ -97,12 +97,15 @@ beats while it runs, plays the part the keyboard plays, and the loop records wha
 cymbal, maracas) plays from the KeyLab's pads (channel 10, the General MIDI drum notes), at its own
 level on the main screen. The loop recorder records the hits.
 
-**The step sequencer:** the Steps button opens 8 patterns of up to 16 steps (from Amber 16's): each
+**The step sequencer:** the Steps button opens 8 patterns of up to 32 steps, two bars (from Amber 16's): each
 step a note or a rest, accented or tied, with each pattern's own length, note length and swing. Notes
 go in from the keyboard (Rec) or with the edit buttons, and a key can transpose the pattern as it
 plays. It runs on the loop recorder's clock: the same tempo and Play/Stop, so steps and loops line up.
 Each pattern also has a drum part on the 14-drum kit (Drums on the Steps page shows it a drum at a
-time: tap a step to put the drum there), and with Rec on the pads play into it.
+time: tap a step to put the drum there), and with Rec on the pads play into it. The page shows the
+steps in two rows of 16, a bar a row; Length (drag it up or down) goes from 1 to 32, and steps past
+the length are dark. Patterns kept before 32 steps, and pattern sets on the card, load as they were,
+with the second bar empty.
 
 ## The plan
 1. **The skeleton:** the screen, USB MIDI, the DACs and the microSD card. *Done.*

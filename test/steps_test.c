@@ -271,6 +271,49 @@ int main(void)
     looper_play_stop();
     block();
 
+    /* ---- 32 steps: the second bar plays after the first, then round to step 1 */
+    steps_set_drum_out(drum_out);
+    steps_select(4);
+    pattern_t *lp = steps_pattern(4);
+    CHECK(lp->len == 16 && !(lp->s[24].flags & ST_ON));          /* (the second bar starts empty) */
+    lp->len = 32;
+    lp->s[0] = (step_t){ 50, ST_ON };
+    lp->s[24] = (step_t){ 74, ST_ON | ST_ACCENT };
+    lp->drums[31] = 1u << DRUM_SNARE;
+    steps_edited(4);
+    s_nheard = 0; s_nhits = 0;
+    looper_play_stop();
+    long t32 = s_now;
+    run_for(4.05);                              /* two bars at 120 BPM, and the start of the next */
+    looper_play_stop();
+    block();
+    n = ons(t32, at, note, 64);
+    printf("32 steps: %d notes (%.3f s, %.3f s, %.3f s)\n", n, n > 0 ? at[0] : -1, n > 1 ? at[1] : -1, n > 2 ? at[2] : -1);
+    CHECK(n == 3 && note[0] == 50 && note[1] == 74 && note[2] == 50);
+    CHECK(n == 3 && fabs(at[1] - at[0] - 24 * 0.125) < 0.003 && fabs(at[2] - at[0] - 32 * 0.125) < 0.003);
+    n = hits_of(DRUM_SNARE, t32, sn, vl, 64);
+    CHECK(n == 1 && sn[0] == 31);
+
+    /* ---- a pattern kept with 16 steps (before 32): its steps and drums, the second bar empty */
+    {
+        uint8_t v2[STEPS_PATTERN_V2_SIZE];
+        memset(v2, 0, sizeof(v2));
+        v2[0] = 12; v2[1] = 70; v2[2] = 60;     /* length, note length, swing */
+        v2[4 + 2 * 3] = 64; v2[4 + 2 * 3 + 1] = ST_ON | ST_TIE;   /* step 4 */
+        v2[STEPS_PATTERN_V1_SIZE + 2 * 5] = 0x01; v2[STEPS_PATTERN_V1_SIZE + 2 * 5 + 1] = 0x20;   /* step 6's drums */
+        v2[STEPS_PATTERN_V1_SIZE + 32 + 2 * 5] = 0x01;                                            /* ... one accented */
+        pattern_t c;
+        memset(&c, 0x55, sizeof(c));
+        steps_from_v2(&c, v2, true);
+        CHECK(c.len == 12 && c.gate == 70 && c.swing == 60 && c.s[3].note == 64 && c.s[3].flags == (ST_ON | ST_TIE));
+        CHECK(c.drums[5] == 0x2001 && c.drum_acc[5] == 0x0001 && c.drums[4] == 0);
+        bool empty = true;
+        for (int i = 16; i < STEPS_MAX; i++) if (c.s[i].flags || c.drums[i] || c.drum_acc[i]) empty = false;
+        CHECK(empty && c.s[20].note == 48);
+        steps_from_v2(&c, v2, false);           /* (from before the drums: none) */
+        CHECK(c.drums[5] == 0 && c.s[3].note == 64);
+    }
+
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

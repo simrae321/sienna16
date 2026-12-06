@@ -43,6 +43,10 @@ int main(void)
     p3->s[0] = (step_t){ 30, ST_ON | ST_ACCENT | ST_TIE };
     p3->s[6] = (step_t){ 100, ST_ON };
     p3->drums[3] = 0x2081; p3->drum_acc[3] = 0x0001;
+    pattern_t *p4 = steps_pattern(3);           /* two bars: the second bar's steps and drums kept too */
+    p4->len = 32;
+    p4->s[25] = (step_t){ 62, ST_ON | ST_ACCENT };
+    p4->drums[30] = 0x0005; p4->drum_acc[30] = 0x0004;
     static pattern_t before[STEPS_PATTERNS];
     for (int k = 0; k < STEPS_PATTERNS; k++) before[k] = *steps_pattern(k);
     char msg[96];
