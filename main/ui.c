@@ -248,8 +248,10 @@ static void build_keyboard(lv_obj_t *scr, int x, int y0, int w, int h)
     }
 }
 
-/* ------------------------------------------------------------ the microSD card */
+/* ------------------------------------------------------------ the microSD card (shown on the System page) */
 static lv_obj_t *s_sd1, *s_sd2;
+static bool s_card_found;
+static char s_card_msg[64];
 
 /* ------------------------------------------------------------ the name, at start-up */
 static lv_obj_t *s_splash;
@@ -324,7 +326,8 @@ static const char *const PART_NAME[SYNTH_PARTS] = { "Keys", "Loop", "Steps" };
 static const uint32_t PART_COLOUR[SYNTH_PARTS] = { C_ACCENT, C_BLUE, 0xC79BFF };
 static bank_t *s_viewed;
 static int s_view = -1;
-static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname, *s_ptab[SYNTH_PARTS];
+static lv_obj_t *s_pname, *s_pnum, *s_palg, *s_bname;
+static lv_obj_t *s_ptab[SYNTH_PARTS], *s_ptab_part[SYNTH_PARTS], *s_ptab_snd[SYNTH_PARTS];   /* the parts row */
 static lv_timer_t *s_save_timer;
 
 static void *ps_alloc(size_t n)
@@ -391,14 +394,16 @@ static void show_patch(void)
     if (s_edited) strcat(b, " *");                  /* edited, not saved */
     lv_label_set_text(s_pname, b[0] ? b : "(no name)");
     lv_obj_set_style_text_color(s_pname, lv_color_hex(PART_COLOUR[s_sel]), 0);
-    for (int p = 0; p < SYNTH_PARTS; p++) {         /* the part tabs: the one on show lit in its colour */
+    for (int p = 0; p < SYNTH_PARTS; p++) {         /* the parts row: the one on show lit in its colour */
         if (!s_ptab[p]) continue;
-        lv_obj_set_style_bg_color(s_ptab[p], lv_color_hex(p == s_sel ? PART_COLOUR[p] : C_KEY), 0);
-        lv_obj_set_style_text_color(s_ptab[p], lv_color_hex(p == s_sel ? 0x101418 : C_DIM), 0);
-        char nm[AN_NAME_LEN + 4], t[40];
+        const bool on = p == s_sel;
+        lv_obj_set_style_bg_color(s_ptab[p], lv_color_hex(on ? PART_COLOUR[p] : C_KEY), 0);
+        lv_obj_set_style_text_color(s_ptab_part[p], lv_color_hex(on ? 0x101418 : PART_COLOUR[p]), 0);
+        lv_obj_set_style_text_color(s_ptab_snd[p], lv_color_hex(on ? 0x101418 : C_TEXT), 0);
+        char nm[AN_NAME_LEN + 4];
         fm_patch_name(s_up[p].voice, nm, sizeof(nm));
-        snprintf(t, sizeof(t), "%s: %s", PART_NAME[p], nm[0] ? nm : "-");
-        lv_label_set_text(lv_obj_get_child(s_ptab[p], 0), t);
+        if (p == s_sel && s_edited) strcat(nm, " *");
+        if (strcmp(lv_label_get_text(s_ptab_snd[p]), nm[0] ? nm : "-")) lv_label_set_text(s_ptab_snd[p], nm[0] ? nm : "-");
     }
     if (s_cur->problem[0] && s_cur->info.kind == SYX_BANK) snprintf(b, sizeof(b), "%d / %d    %s", s_patch + 1, s_cur->voices, "checksum off");
     else snprintf(b, sizeof(b), "%d / %d", s_patch + 1, s_cur->voices);
@@ -488,10 +493,19 @@ static void step_bank(lv_event_t *e)
 }
 
 /* the card: look again, and keep to the bank playing if it's still there */
+static void card_lines(void);
 static void show_card(bool found, const char *msg)
 {
+    s_card_found = found;
+    snprintf(s_card_msg, sizeof(s_card_msg), "%s", msg);
+    card_lines();
+}
+static void card_lines(void)                        /* (the System page, while it's open) */
+{
+    if (!s_sd1) return;
+    const bool found = s_card_found;
     char b[64];
-    lv_label_set_text(s_sd1, found ? "Card found" : msg);
+    lv_label_set_text(s_sd1, found ? "Card found" : s_card_msg);
     lv_obj_set_style_text_color(s_sd1, lv_color_hex(found ? C_OK : C_ACCENT), 0);
     int n = bank_count() - BANK_BUILT_IN;           /* (not the ones built in) */
     if (!found) snprintf(b, sizeof(b), "Put in a FAT card, then Check");
@@ -728,7 +742,7 @@ static void part_select(int p)
 static void part_tap(lv_event_t *e) { part_select((int)(intptr_t)lv_event_get_user_data(e)); }
 
 /* ------------------------------------------------------------ performances' side (perf_ui.h) */
-static lv_obj_t *s_perf_btn;
+static lv_obj_t *s_perf_name;                  /* the Performance button's second line */
 static void chord_save(void);
 static void chord_show(void);
 void ui_part_now(int part, perf_part_t *out)
@@ -772,55 +786,69 @@ void ui_recalled(void)
     chord_save();
     chord_show();
     save_later();
-    char b[40];
-    if (perf_ui_current()[0]) snprintf(b, sizeof(b), "Performance: %s", perf_ui_current());
-    else snprintf(b, sizeof(b), "Performances");
-    if (s_perf_btn) lv_label_set_text(lv_obj_get_child(s_perf_btn, 0), b);
+    if (s_perf_name) lv_label_set_text(s_perf_name, perf_ui_current()[0] ? perf_ui_current() : "None chosen");
+}
+
+/* a tall button: a small heading, and a larger line under it (the parts, the performance) */
+static lv_obj_t *two_line_button(lv_obj_t *scr, int x, int y, int w, int h, const char *head, uint32_t col,
+                                 lv_event_cb_t cb, void *arg, lv_obj_t **line)
+{
+    lv_obj_t *b = kit_button(scr, x, y, w, h, head, cb, arg);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_t *l = lv_obj_get_child(b, 0);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
+    lv_obj_align(l, LV_ALIGN_TOP_LEFT, 4, -4);
+    *line = lv_label_create(b);
+    lv_label_set_text(*line, "");
+    lv_obj_set_style_text_font(*line, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(*line, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_width(*line, w - 24);
+    lv_label_set_long_mode(*line, LV_LABEL_LONG_DOT);
+    lv_obj_align(*line, LV_ALIGN_BOTTOM_LEFT, 4, 2);
+    return b;
+}
+
+/* the parts (which one's sound the panel below shows and changes), and the performance */
+static void build_parts_row(lv_obj_t *scr, int y, int h)
+{
+    static const char *const HEAD[SYNTH_PARTS] = { "KEYS", "LOOP", "STEPS" };
+    for (int k = 0; k < SYNTH_PARTS; k++) {
+        s_ptab[k] = two_line_button(scr, 12 + k * 248, y, 240, h, HEAD[k], PART_COLOUR[k], part_tap,
+                                    (void *)(intptr_t)k, &s_ptab_snd[k]);
+        s_ptab_part[k] = lv_obj_get_child(s_ptab[k], 0);
+    }
+    two_line_button(scr, 12 + 3 * 248, y, 1012 - (12 + 3 * 248), h, "PERFORMANCE", C_DIM, perf_ui_open, NULL, &s_perf_name);
+    lv_label_set_text(s_perf_name, "None chosen");                                  /* (perf_ui.h) */
 }
 
 static void build_patch_panel(lv_obj_t *scr, int x, int y, int w, int h)
 {
     lv_obj_t *p = kit_box(scr, x, y, w, h, C_PANEL);
     lv_obj_set_style_radius(p, 10, 0);
-    for (int k = 0; k < SYNTH_PARTS; k++) {        /* the parts: which one's sound the panel shows and changes */
-        s_ptab[k] = kit_button(p, 16 + k * 138, 6, 132, 24, PART_NAME[k], part_tap, (void *)(intptr_t)k);
-        lv_obj_t *l = lv_obj_get_child(s_ptab[k], 0);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
-        lv_obj_set_width(l, 126);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_radius(s_ptab[k], 12, 0);
-    }
-    lv_obj_t *bt = kit_button(p, 16, 34, 56, 52, LV_SYMBOL_LEFT, step_patch, (void *)(intptr_t)-1);
+    lv_obj_t *bt = kit_button(p, 16, 12, 56, 52, LV_SYMBOL_LEFT, step_patch, (void *)(intptr_t)-1);
     lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
-    s_pname = kit_text(p, 88, 34, &lv_font_montserrat_28, C_ACCENT, "");
+    s_pname = kit_text(p, 88, 12, &lv_font_montserrat_28, C_ACCENT, "");
     lv_obj_set_width(s_pname, 260);
     lv_label_set_long_mode(s_pname, LV_LABEL_LONG_DOT);
-    s_pnum = kit_text(p, 88, 68, &lv_font_montserrat_16, C_DIM, "");
+    s_pnum = kit_text(p, 88, 46, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_width(s_pnum, 260);
     lv_label_set_long_mode(s_pnum, LV_LABEL_LONG_CLIP);
-    bt = kit_button(p, 356, 34, 56, 52, LV_SYMBOL_RIGHT, step_patch, (void *)(intptr_t)1);
+    bt = kit_button(p, 356, 12, 56, 52, LV_SYMBOL_RIGHT, step_patch, (void *)(intptr_t)1);
     lv_obj_set_style_text_font(lv_obj_get_child(bt, 0), &lv_font_montserrat_22, 0);
     /* the bank: its name, the steppers and the browser */
-    kit_text(p, 440, 12, &lv_font_montserrat_12, C_DIM, "BANK");
-    s_bname = kit_text(p, 440, 30, &lv_font_montserrat_22, C_TEXT, "");
+    kit_text(p, 440, 8, &lv_font_montserrat_12, C_DIM, "BANK");
+    s_bname = kit_text(p, 440, 24, &lv_font_montserrat_22, C_TEXT, "");
     lv_obj_set_width(s_bname, 300);
     lv_label_set_long_mode(s_bname, LV_LABEL_LONG_DOT);
-    s_palg = kit_text(p, 440, 64, &lv_font_montserrat_16, C_DIM, "");
+    s_palg = kit_text(p, 440, 52, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_width(s_palg, w - 16 - 120 - 8 - 52 - 8 - 52 - 440 - 8);   /* (up to the steppers) */
     lv_label_set_long_mode(s_palg, LV_LABEL_LONG_DOT);
-    bt = kit_button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 30, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
-    bt = kit_button(p, w - 16 - 120 - 8 - 52, 30, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
-    kit_button(p, w - 16 - 120, 30, 120, 50, "Browse", browser_open, NULL);
-    s_perf_btn = kit_button(p, w - 16 - 232, 4, 232, 24, "Performances", perf_ui_open, NULL);   /* (perf_ui.h) */
-    lv_obj_set_style_radius(s_perf_btn, 12, 0);
-    lv_obj_t *pl = lv_obj_get_child(s_perf_btn, 0);
-    lv_obj_set_style_text_font(pl, &lv_font_montserrat_12, 0);
-    lv_obj_set_width(pl, 220);
-    lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(pl, LV_TEXT_ALIGN_CENTER, 0);
+    bt = kit_button(p, w - 16 - 120 - 8 - 52 - 8 - 52, 12, 52, 50, LV_SYMBOL_LEFT, step_bank, (void *)(intptr_t)-1);
+    bt = kit_button(p, w - 16 - 120 - 8 - 52, 12, 52, 50, LV_SYMBOL_RIGHT, step_bank, (void *)(intptr_t)1);
+    kit_button(p, w - 16 - 120, 12, 120, 50, "Browse", browser_open, NULL);
     /* the knob strip: the KeyLab's nine knobs, in their order (built by knob_strip(), below) */
-    knob_strip(p, 16, 98, w - 32, h - 98 - 12);
+    knob_strip(p, 16, 78, w - 32, h - 78 - 12);
 }
 
 /* ------------------------------------------------------------ the editor (step 6): editor.c */
@@ -1354,14 +1382,67 @@ static void fx_open(lv_event_t *e)
 }
 
 /* ------------------------------------------------------------ the page */
-static lv_obj_t *s_kb1, *s_kb2, *s_dac1, *s_dac2;
 static lv_obj_t *s_bend, *s_bend_v, *s_mod, *s_mod_v, *s_pedal;
-static lv_obj_t *s_vol, *s_vol_v, *s_spk_v, *s_lim;
-enum { ST_VOICES, ST_QUEUE, ST_AUDIO, ST_CORE0, ST_LATE, ST_N };
-static lv_obj_t *s_stat[ST_N];
-static const int16_t s_stat_x[ST_N] = { 362, 500, 642, 790, 942 };
-static const int16_t s_stat_w[ST_N] = { 120, 130, 135, 140, 70 };
+static lv_obj_t *s_vol, *s_vol_v, *s_lim;
+static lv_obj_t *s_bottom;                          /* the bottom line: the keyboard and the card, in a few words */
 static unsigned s_vol_seen;
+
+/* The System page: what's connected (the keyboard, the sound out, the card), how the sound is doing,
+ * the memory and the version. Built when it opens and taken down when it closes, so its labels are
+ * NULL the rest of the time (refresh_slow() fills them in while it's open). */
+static lv_obj_t *s_sys, *s_kb1, *s_kb2, *s_dac1, *s_dac2, *s_mem1, *s_mem2;
+enum { ST_VOICES, ST_QUEUE, ST_LATE, ST_AUDIO, ST_CORE0, ST_N };
+static lv_obj_t *s_stat[ST_N];
+static void refresh_slow(lv_timer_t *t);
+
+static void sys_close(lv_event_t *e)
+{
+    (void)e;
+    if (!s_sys) return;
+    lv_obj_delete(s_sys);
+    s_sys = NULL;
+    s_kb1 = s_kb2 = s_dac1 = s_dac2 = s_sd1 = s_sd2 = s_mem1 = s_mem2 = NULL;
+    for (int i = 0; i < ST_N; i++) s_stat[i] = NULL;
+}
+
+static void sys_open(lv_event_t *e)
+{
+    (void)e;
+    if (s_sys) return;
+    s_sys = kit_box(lv_layer_top(), 0, 0, 1024, 600, C_BG);
+    lv_obj_add_flag(s_sys, LV_OBJ_FLAG_CLICKABLE);                 /* (nothing under it takes a tap) */
+    lv_obj_t *t = kit_text(s_sys, 16, 14, &lv_font_montserrat_28, C_ACCENT, "SYSTEM");
+    lv_obj_set_style_text_letter_space(t, 3, 0);
+    kit_button(s_sys, 1024 - 12 - 120, 10, 120, 44, "Done", sys_close, NULL);
+
+    panel(s_sys, 12, 72, 496, 104, "KEYBOARD", &s_kb1, &s_kb2);
+    panel(s_sys, 516, 72, 496, 104, "SOUND OUT", &s_dac1, &s_dac2);
+    lv_obj_t *sd = panel(s_sys, 12, 188, 496, 104, "MICROSD CARD", &s_sd1, &s_sd2);
+    lv_obj_set_width(s_sd1, 496 - 32 - 100);
+    lv_obj_set_width(s_sd2, 496 - 32 - 100);
+    kit_button(sd, 496 - 16 - 92, 26, 92, 50, "Check", check_card, NULL);
+    panel(s_sys, 516, 188, 496, 104, "MEMORY", &s_mem1, &s_mem2);
+
+    /* how the sound is doing: five figures, in two rows */
+    lv_obj_t *a = kit_box(s_sys, 12, 304, 1000, 104, C_PANEL);
+    lv_obj_set_style_radius(a, 10, 0);
+    kit_text(a, 16, 12, &lv_font_montserrat_12, C_DIM, "THE SOUND");
+    static const int16_t X[ST_N] = { 16, 266, 516, 16, 266 }, Y[ST_N] = { 34, 34, 34, 66, 66 };
+    for (int i = 0; i < ST_N; i++) {
+        s_stat[i] = kit_text(a, X[i], Y[i], i < ST_AUDIO ? &lv_font_montserrat_22 : &lv_font_montserrat_16, C_TEXT, "");
+        lv_obj_set_width(s_stat[i], 240);
+        lv_label_set_long_mode(s_stat[i], LV_LABEL_LONG_CLIP);
+    }
+    lv_obj_t *n = kit_text(a, 516, 66, &lv_font_montserrat_12, C_DIM,
+                           "Audio: the main core's share (and its peak).  Core 0: the voices' helper.");
+    lv_obj_set_width(n, 468);
+
+    char b[80];
+    snprintf(b, sizeof(b), "Sienna 16   |   S. Rae 2026   |   version %s", APP_VERSION());
+    kit_text(s_sys, 16, 428, &lv_font_montserrat_16, C_DIM, b);
+    card_lines();
+    refresh_slow(NULL);                             /* (filled in now, not in a moment) */
+}
 
 static void show_volume(int v)
 {
@@ -1375,15 +1456,6 @@ static void volume_cb(lv_event_t *e)
     int v = lv_slider_get_value(lv_event_get_target_obj(e));
     synth_set_master(v);
     show_volume(v);
-}
-
-static void speaker_cb(lv_event_t *e)
-{
-    int v = lv_slider_get_value(lv_event_get_target_obj(e));
-    audio_out_volume(v);
-    char b[16];
-    snprintf(b, sizeof(b), "%d %%", v);
-    lv_label_set_text(s_spk_v, b);
 }
 
 /* the main encoder: a turn steps through the bank's voices (as Voice < >), a press goes to the next
@@ -1509,6 +1581,22 @@ static void refresh_slow(lv_timer_t *t)
     char buf[160];
     usb_midi_status_t st;
     usb_midi_status(&st);
+    float lim = synth_limiting();               /* how far the limiter turned the sound down */
+    if (lim < 0.98f) snprintf(buf, sizeof(buf), "Limiting %.0f dB", 20.0 * log10(lim));
+    else buf[0] = 0;
+    if (strcmp(lv_label_get_text(s_lim), buf)) lv_label_set_text(s_lim, buf);
+
+    /* the bottom line: the keyboard and the card, in a few words; a problem in sienna */
+    const bool trouble = !st.connected || !s_card_found;
+    if (!st.connected) snprintf(buf, sizeof(buf), "Plug in the keyboard");
+    else snprintf(buf, sizeof(buf), "%s", st.name);
+    if (!s_card_found) strcat(buf, "   |   no card");
+    if (strcmp(lv_label_get_text(s_bottom), buf)) {
+        lv_label_set_text(s_bottom, buf);
+        lv_obj_set_style_text_color(s_bottom, lv_color_hex(trouble ? C_ACCENT : C_DIM), 0);
+    }
+    if (!s_sys) { char d[8]; midi_readout(&st, d, sizeof(d)); return; }   /* (the readout keeps up) */
+
     if (st.connected) {
         lv_label_set_text(s_kb1, st.name);
         lv_obj_set_style_text_color(s_kb1, lv_color_hex(C_OK), 0);
@@ -1525,12 +1613,19 @@ static void refresh_slow(lv_timer_t *t)
     audio_stats_t a;
     audio_out_stats(&a);
     lv_label_set_text(s_dac1, audio_out_dac_name());
-    snprintf(buf, sizeof(buf), "and the board's speaker  |  %d kHz", 48);
+    snprintf(buf, sizeof(buf), "%d kHz, %d-sample blocks", 48, AUDIO_BLOCK);
     lv_label_set_text(s_dac2, buf);
-    float lim = synth_limiting();               /* how far the limiter turned the sound down */
-    if (lim < 0.98f) snprintf(buf, sizeof(buf), "Limiting %.0f dB", 20.0 * log10(lim));
-    else buf[0] = 0;
-    if (strcmp(lv_label_get_text(s_lim), buf)) lv_label_set_text(s_lim, buf);
+#ifdef ESP_PLATFORM
+    snprintf(buf, sizeof(buf), "Internal %u KB free", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+    lv_label_set_text(s_mem1, buf);
+    snprintf(buf, sizeof(buf), "Largest DMA block %u KB   |   PSRAM %u KB free",
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    lv_label_set_text(s_mem2, buf);
+#else
+    lv_label_set_text(s_mem1, "Internal - KB free");
+    lv_label_set_text(s_mem2, "(on the board)");
+#endif
     char sb[ST_N][40];
     snprintf(sb[ST_VOICES], sizeof sb[0], "Voices %d/%d", synth_active_voices(), SYNTH_VOICES);
     snprintf(sb[ST_QUEUE], sizeof sb[0], "Queue %.1f ms", (double)a.latency_ms);
@@ -1577,17 +1672,10 @@ void ui_start(void)
     chord_load();
     chord_show();
 
-    /* what's connected */
-    panel(scr, 12, 64, 328, 104, "KEYBOARD", &s_kb1, &s_kb2);
-    panel(scr, 348, 64, 328, 104, "SOUND OUT", &s_dac1, &s_dac2);
-    lv_obj_t *sd = panel(scr, 684, 64, 328, 104, "MICROSD CARD", &s_sd1, &s_sd2);
-    lv_obj_set_width(s_sd1, 200);
-    lv_obj_set_width(s_sd2, 296);
-    lv_obj_set_height(s_sd2, 22);
-    kit_button(sd, 328 - 16 - 92, 26, 92, 40, "Check", check_card, NULL);
-
-    /* the sound: the bank and voice chosen last time, if they're still there */
-    build_patch_panel(scr, 12, 176, 1000, 162);
+    /* the parts and the performance; under them, the sound: the bank and voice chosen last time, if
+     * they're still there (what's connected: the System page, from the bottom line) */
+    build_parts_row(scr, 64, 58);
+    build_patch_panel(scr, 12, 130, 1000, 148);
     for (int p = 0; p < SYNTH_PARTS; p++) { s_up[p].cur = ps_alloc(sizeof(bank_t)); s_up[p].bank = -1; }
     s_viewed = ps_alloc(sizeof(bank_t));
     char msg[64], path[200];
@@ -1621,10 +1709,10 @@ void ui_start(void)
     show_patch();
 
     /* the keys as they're played */
-    build_keyboard(scr, 12, 350, 1000, 84);
+    build_keyboard(scr, 12, 292, 1000, 104);
 
     /* the wheels and pedal */
-    int yb = 452;
+    int yb = 414;
     kit_text(scr, 16, yb, &lv_font_montserrat_12, C_DIM, "PITCH BEND");
     s_bend = kit_bar(scr, 16, yb + 20, 200, 14, -8192, 8191, C_BLUE);
     lv_bar_set_mode(s_bend, LV_BAR_MODE_SYMMETRICAL);
@@ -1640,49 +1728,41 @@ void ui_start(void)
     s_pedal = kit_box(scr, 464, yb + 20, 64, 14, C_LINE);
     lv_obj_set_style_radius(s_pedal, 7, 0);
 
-    /* the volumes: the synth's (fader 9 or CC 7 move it too) and the speaker's */
-    kit_text(scr, 560, yb, &lv_font_montserrat_12, C_DIM, "VOLUME  (fader 9)");
-    s_vol = kit_slider(scr, 560, yb + 20, 200, 0, 127, synth_master(), volume_cb);
-    s_vol_v = kit_text(scr, 560, yb, &lv_font_montserrat_12, C_TEXT, "");
-    lv_obj_set_width(s_vol_v, 200);
+    /* the volume (fader 9 or CC 7 move it too), and the limiter's figure when it's working */
+    kit_text(scr, 600, yb, &lv_font_montserrat_12, C_DIM, "VOLUME  (fader 9)");
+    s_vol = kit_slider(scr, 600, yb + 20, 240, 0, 127, synth_master(), volume_cb);
+    s_vol_v = kit_text(scr, 600, yb, &lv_font_montserrat_12, C_TEXT, "");
+    lv_obj_set_width(s_vol_v, 240);
     lv_obj_set_style_text_align(s_vol_v, LV_TEXT_ALIGN_RIGHT, 0);
     show_volume(synth_master());
-    s_lim = kit_text(scr, 560, yb + 44, &lv_font_montserrat_12, C_ACCENT, "");     /* the limiter, when it's working */
-    kit_text(scr, 796, yb, &lv_font_montserrat_12, C_DIM, "SPEAKER");
-    kit_slider(scr, 796, yb + 20, 200, 0, 100, 60, speaker_cb);
-    s_spk_v = kit_text(scr, 796, yb, &lv_font_montserrat_12, C_TEXT, "60 %");
-    lv_obj_set_width(s_spk_v, 200);
-    lv_obj_set_style_text_align(s_spk_v, LV_TEXT_ALIGN_RIGHT, 0);
+    s_lim = kit_text(scr, 864, yb + 18, &lv_font_montserrat_16, C_ACCENT, "");
 
     /* the parts' levels, each in its part's colour */
     for (int k = 0; k < LEVELS; k++) {
-        const int gx = 16 + k * 250, y = 516;      /* (below the limiter's figure) */
+        const int gx = 16 + k * 250, y = 478;           /* the name, its level under it, then the slider */
         static const char *const nm[LEVELS] = { "KEYS", "LOOP", "STEPS", "DRUMS" };
         const uint32_t col = k < SYNTH_PARTS ? PART_COLOUR[k] : C_OK;
         kit_text(scr, gx, y, &lv_font_montserrat_12, col, nm[k]);
-        s_lvl_sl[k] = kit_slider(scr, gx + 60, y + 6, 116, 0, 127, synth_get(level_id(k)), level_cb);
+        s_lvl_sl[k] = kit_slider(scr, gx + 72, y + 16, 156, 0, 127, synth_get(level_id(k)), level_cb);
         lv_obj_set_height(s_lvl_sl[k], 5);
         lv_obj_set_style_pad_all(s_lvl_sl[k], 4, LV_PART_KNOB);
         lv_obj_set_style_bg_color(s_lvl_sl[k], lv_color_hex(col), LV_PART_INDICATOR);
         lv_obj_set_ext_click_area(s_lvl_sl[k], 14);
         lv_obj_remove_event_cb(s_lvl_sl[k], level_cb);
         lv_obj_add_event_cb(s_lvl_sl[k], level_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
-        s_lvl_v[k] = kit_text(scr, gx + 180, y, &lv_font_montserrat_12, C_TEXT, "");
-        lv_obj_set_width(s_lvl_v[k], 50);
-        lv_obj_set_style_text_align(s_lvl_v[k], LV_TEXT_ALIGN_RIGHT, 0);
+        s_lvl_v[k] = kit_text(scr, gx, y + 17, &lv_font_montserrat_16, C_TEXT, "");
+        lv_obj_set_width(s_lvl_v[k], 66);
         level_show(k);
     }
 
-    /* bottom: how the sound is doing, each figure in its own place */
-    kit_box(scr, 12, 540, 1000, 1, C_LINE);
-    snprintf(b, sizeof(b), "Sienna 16  |  S. Rae 2026  |  version %s", APP_VERSION());
-    kit_text(scr, 16, 556, &lv_font_montserrat_16, C_DIM, b);
-    for (int i = 0; i < ST_N; i++) {
-        s_stat[i] = kit_text(scr, s_stat_x[i], 556, &lv_font_montserrat_16, C_DIM, "");
-        lv_obj_set_width(s_stat[i], s_stat_w[i]);
-        lv_label_set_long_mode(s_stat[i], LV_LABEL_LONG_CLIP);
-        kit_text(scr, s_stat_x[i] - 13, 556, &lv_font_montserrat_16, 0x5A646E, "|");
-    }
+    /* bottom: the name and version, the keyboard and the card in a few words, and the System page */
+    kit_box(scr, 12, 532, 1000, 1, C_LINE);
+    snprintf(b, sizeof(b), "Sienna 16   |   version %s", APP_VERSION());
+    kit_text(scr, 16, 554, &lv_font_montserrat_16, C_DIM, b);
+    s_bottom = kit_text(scr, 300, 554, &lv_font_montserrat_16, C_DIM, "");
+    lv_obj_set_width(s_bottom, 560);
+    lv_label_set_long_mode(s_bottom, LV_LABEL_LONG_DOT);
+    kit_button(scr, 1012 - 120, 542, 120, 48, "System", sys_open, NULL);
 
     s_recall_fx = true;                                 /* from now on, choosing a sound brings back its effects */
     s_m.changes = 1;                                    /* draw it all once */

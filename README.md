@@ -63,11 +63,19 @@ arpeggiator) with the sound the part shows, in `sienna/Sound effects.txt` on the
 sound again brings them back (with the part's filter, kept too). Forget lets them go. Choosing any
 sound puts the sound controls and that part's filter back to the patch as it is; the effects stay.
 
-**Performances:** the Performances button on the sound panel opens 32 slots, kept in
+**Performances:** the Performance button (right of the parts) opens 32 slots, kept in
 `sienna/Performances.txt` on the card. Save here keeps the whole set-up: the three parts' sounds (by
 bank, place and name), every setting (sound controls, effects, levels, arpeggiator), the parts'
 filters, the chord memory and the tempo. Recall brings it all back in one go (a sound that has moved
 in its bank is found by name). Rename and Clear as you'd expect; saving over a slot asks first.
+
+**The main page and System:** under the top bar, the three parts are large buttons, each showing its
+sound (tap one to show and change its sound below), with the Performance button beside them showing the
+one last recalled. What's connected (the keyboard, with a readout of the last controller or program
+change; the sound out; the card, with Check), how the sound is doing (voices, queue, late blocks, the
+two cores' load), the memory and the version are on the System page, opened from the bottom right. The
+bottom line names the keyboard, in sienna if it isn't plugged in or there's no card. The board's
+speaker keeps its start-up level; it no longer has a slider.
 
 **Loops on the card:** Save on the Loop page keeps the loop as a Standard MIDI File in `sienna/Loops`
 (the keys on channel 1, the drums on channel 10, its tempo, time signature and length), which a DAW can
