@@ -15,6 +15,7 @@
 #include "mixfx.h"
 #include "analog.h"
 #include "pluck.h"
+#include "chordmem.h"
 #include "arp.h"
 #include "drums.h"
 #ifdef ESP_PLATFORM
@@ -423,6 +424,7 @@ void synth_init(float fs)
     s_filt_changes++;
     looper_init(fs);
     steps_init();
+    chordmem_init();
     steps_set_drum_out(drum_hit);                       /* the steps' drum parts */
     arp_init(fs);
     drum_init(fs);
@@ -798,6 +800,8 @@ static void follow_live(void)
     s_live = want;
 }
 static void handle_keys(const midi_msg_t *m);
+static void keys_out(const midi_msg_t *m);
+static void chord_out(const midi_msg_t *m) { arp_input(m, keys_out); }   /* chord memory's notes, to the arpeggiator */
 /* what the keyboard plays (directly, or the arpeggiator's notes): recorded if the loop records, and played */
 static void keys_out(const midi_msg_t *m)
 {
@@ -981,7 +985,7 @@ void synth_render(float *L, float *R, int n)
             if (MIDI_TYPE(m) == MIDI_NOTE_ON && m->d2) steps_drum_rec(drum_for_note(m->d1), m->d2);   /* (and the steps, with Rec on) */
         }
         else if (m->cable == 0 && !steps_input(m))      /* not the KeyLab's DAW port, nor a key transposing the steps */
-            arp_input(m, keys_out);                     /* (through the arpeggiator: when it's on, it plays the keys) */
+            chordmem_input(m, chord_out);               /* (a key its chord, when one's remembered; then the arpeggiator) */
         __atomic_store_n(&s_qr, s_qr + 1, __ATOMIC_RELEASE);
     }
     looper_block(n, handle_loop);                       /* the loop: what's due in this block, on its part */
