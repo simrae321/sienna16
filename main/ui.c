@@ -1216,10 +1216,10 @@ static void fx_open(lv_event_t *e)
 static lv_obj_t *s_kb1, *s_kb2, *s_dac1, *s_dac2;
 static lv_obj_t *s_bend, *s_bend_v, *s_mod, *s_mod_v, *s_pedal;
 static lv_obj_t *s_vol, *s_vol_v, *s_spk_v, *s_lim;
-enum { ST_VOICES, ST_QUEUE, ST_AUDIO, ST_LATE, ST_N };
+enum { ST_VOICES, ST_QUEUE, ST_AUDIO, ST_CORE0, ST_LATE, ST_N };
 static lv_obj_t *s_stat[ST_N];
-static const int16_t s_stat_x[ST_N] = { 500, 642, 790, 940 };
-static const int16_t s_stat_w[ST_N] = { 120, 130, 135, 80 };
+static const int16_t s_stat_x[ST_N] = { 362, 500, 642, 790, 942 };
+static const int16_t s_stat_w[ST_N] = { 120, 130, 135, 140, 70 };
 static unsigned s_vol_seen;
 
 static void show_volume(int v)
@@ -1394,6 +1394,9 @@ static void refresh_slow(lv_timer_t *t)
     snprintf(sb[ST_VOICES], sizeof sb[0], "Voices %d/%d", synth_active_voices(), SYNTH_VOICES);
     snprintf(sb[ST_QUEUE], sizeof sb[0], "Queue %.1f ms", (double)a.latency_ms);
     snprintf(sb[ST_AUDIO], sizeof sb[0], "Audio %d %% (%d)", (int)(a.load * 100 + 0.5f), (int)(a.load_peak * 100 + 0.5f));
+    float c0, c0_peak;                              /* the voices' helper on the other core */
+    synth_core0_load(&c0, &c0_peak);
+    snprintf(sb[ST_CORE0], sizeof sb[0], "Core 0: %d %% (%d)", (int)(c0 * 100 + 0.5f), (int)(c0_peak * 100 + 0.5f));
     snprintf(sb[ST_LATE], sizeof sb[0], "Late %lu", (unsigned long)a.late);
     for (int i = 0; i < ST_N; i++)
         if (strcmp(lv_label_get_text(s_stat[i]), sb[i])) lv_label_set_text(s_stat[i], sb[i]);   /* only what changed */
