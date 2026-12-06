@@ -424,8 +424,15 @@ static void show_patch(void)
     lv_label_set_text(s_palg, b);
 }
 
-/* effects kept with a sound (soundfx.h): brought back when the sound is chosen (not at start-up,
- * where the effects come back as they were left) */
+/* the sound controls (the knobs' Brightness, Attack, Release ...) back to the patch as it is */
+static void controls_to_patch(void)
+{
+    static const int8_t macros[] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_VIBRATO, SET_VIB_SPEED, SET_DECAY, SET_DETUNE, SET_VELOCITY };
+    for (size_t i = 0; i < sizeof(macros); i++) synth_set(macros[i], synth_default(macros[i]));
+}
+
+/* Choosing a sound puts the sound controls back to the patch as it is, then brings back any effects
+ * (and controls) kept with it (soundfx.h). Not at start-up, where they come back as they were left. */
 static bool s_recall_fx;
 static void recall_effects(void)
 {
@@ -444,7 +451,7 @@ static void choose_voice(int i)
     memcpy(s_voice, s_cur->voice[s_patch], FM_VOICE_SIZE);
     s_edited = false;
     s_voice_waiting = !synth_set_patch_part(s_sel, s_voice);
-    if (s_recall_fx) recall_effects();
+    if (s_recall_fx) { controls_to_patch(); recall_effects(); }
     show_patch();
     save_later();
 }
@@ -1082,8 +1089,7 @@ static void fx_guard_cb(lv_event_t *e)
 static void fx_reset_macros(lv_event_t *e)
 {
     (void)e;
-    static const int8_t macros[] = { SET_BRIGHT, SET_ATTACK, SET_RELEASE, SET_VIBRATO, SET_VIB_SPEED, SET_DECAY, SET_DETUNE, SET_VELOCITY };
-    for (size_t i = 0; i < sizeof(macros); i++) synth_set(macros[i], synth_default(macros[i]));
+    controls_to_patch();
 }
 
 static void fx_close(lv_event_t *e)
@@ -1232,7 +1238,7 @@ static void fx_keep_show(const char *msg)
     bool same = kept;
     for (int id = 0; id < SET_COUNT && same; id++) if (given[id] && synth_get(id) != v[id]) same = false;
     if (msg) snprintf(b, sizeof(b), "%s", msg);
-    else if (!kept) snprintf(b, sizeof(b), "The same for every sound. Keep with sound: these come back whenever %s is chosen.", nm);
+    else if (!kept) snprintf(b, sizeof(b), "Choosing a sound puts the sound controls back to its patch; the effects stay. Keep with sound: all these come back whenever %s is chosen.", nm);
     else if (same) snprintf(b, sizeof(b), "Kept with %s: they come back whenever it's chosen.", nm);
     else snprintf(b, sizeof(b), "Kept with %s, but changed since: Keep with sound again to keep these.", nm);
     lv_label_set_text(s_keep_lbl, b);
