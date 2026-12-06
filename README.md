@@ -69,7 +69,8 @@ filters, the chord memory and the tempo. Recall brings it all back in one go (a 
 in its bank is found by name). Rename and Clear as you'd expect; saving over a slot asks first.
 
 **The main page and System:** under the top bar, the three parts are large buttons, each showing its
-sound (tap one to show and change its sound below), with the Performance button beside them showing the
+sound. Tap one to play it from the keyboard and to show and change its sound below (recording
+the loop, or Steps with Rec on, still plays that part while it records), with the Performance button beside them showing the
 one last recalled. What's connected (the keyboard, with a readout of the last controller or program
 change; the sound out; the card, with Check), how the sound is doing (voices, queue, late blocks, the
 two cores' load), the memory and the version are on the System page, opened from the bottom right. The
