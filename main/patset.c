@@ -12,14 +12,17 @@
 #include <string.h>
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #define BIG_ALLOC(n) heap_caps_calloc(1, (n), MALLOC_CAP_SPIRAM)   /* 32 sets: in PSRAM */
+#define PS_BSS EXT_RAM_BSS_ATTR                         /* (a set is 1.6 KB: not internal RAM) */
 #else
+#define PS_BSS
 #define BIG_ALLOC(n) calloc(1, (n))
 #endif
 
 #define HEADER "# Sienna 16 step pattern sets"
 static patset_t *s_s;
-static patset_t s_empty;
+static PS_BSS patset_t s_empty;
 
 const patset_t *patset_get(int slot) { return s_s && slot >= 0 && slot < PATSET_SLOTS ? &s_s[slot] : &s_empty; }
 
@@ -66,7 +69,7 @@ bool patset_load(void)
     if (!bank_card(msg, sizeof(msg))) return false;
     FILE *f = fopen(SD_ROOT "/" PATSET_PATH, "r");
     if (!f) return false;
-    char line[256];
+    char line[400];                                 /* (32 steps: up to about 200 characters) */
     bool ok = fgets(line, sizeof(line), f) && !strncmp(line, HEADER, strlen(HEADER));
     patset_t *ps = NULL;
     while (ok && fgets(line, sizeof(line), f)) {
@@ -134,7 +137,9 @@ static bool write_all(char *msg, int cap)
         for (int k = 0; k < STEPS_PATTERNS && ok; k++) {
             const pattern_t *p = &ps->p[k];
             ok = fprintf(f, "p%d = %d %d %d\np%d_notes =", k + 1, p->len, p->gate, p->swing, k + 1) > 0;
-            for (int j = 0; j < STEPS_MAX && ok; j++) {
+            int steps = 16;                             /* (the second bar only if it's used or has something in it) */
+            for (int j = 16; j < STEPS_MAX; j++) if (p->len > 16 || (p->s[j].flags & ST_ON) || p->drums[j]) steps = STEPS_MAX;
+            for (int j = 0; j < steps && ok; j++) {
                 const step_t *st = &p->s[j];
                 if (!(st->flags & ST_ON)) { ok = fprintf(f, " -") > 0; continue; }
                 char nb[8];
@@ -142,12 +147,12 @@ static bool write_all(char *msg, int cap)
                 ok = fprintf(f, " %s%s%s", nb, st->flags & ST_ACCENT ? "a" : "", st->flags & ST_TIE ? "t" : "") > 0;
             }
             bool drums = false;
-            for (int j = 0; j < STEPS_MAX; j++) if (p->drums[j]) drums = true;
+            for (int j = 0; j < steps; j++) if (p->drums[j]) drums = true;
             if (ok && drums) {
                 ok = fprintf(f, "\np%d_drums =", k + 1) > 0;
-                for (int j = 0; j < STEPS_MAX && ok; j++) ok = fprintf(f, " %04x", p->drums[j]) > 0;
+                for (int j = 0; j < steps && ok; j++) ok = fprintf(f, " %04x", p->drums[j]) > 0;
                 if (ok) ok = fprintf(f, "\np%d_accents =", k + 1) > 0;
-                for (int j = 0; j < STEPS_MAX && ok; j++) ok = fprintf(f, " %04x", p->drum_acc[j]) > 0;
+                for (int j = 0; j < steps && ok; j++) ok = fprintf(f, " %04x", p->drum_acc[j]) > 0;
             }
             if (ok) ok = fprintf(f, "\n") > 0;
         }
@@ -170,7 +175,7 @@ bool patset_store(int slot, const char *name, char *msg, int cap)
 {
     if (!s_s) patset_load();
     if (!s_s || slot < 0 || slot >= PATSET_SLOTS) { snprintf(msg, (size_t)cap, "No such slot"); return false; }
-    static patset_t keep;                               /* (static: not on the screen task's stack) */
+    static PS_BSS patset_t keep;                               /* (static: not on the screen task's stack) */
     keep = s_s[slot];
     patset_t *ps = &s_s[slot];
     ps->used = true;

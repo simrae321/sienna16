@@ -15,8 +15,8 @@
 #define STEPS_RAM
 #endif
 
-/* the drums went on the end, so a pattern kept before them is exactly the start of one */
-_Static_assert(offsetof(pattern_t, drums) == STEPS_PATTERN_V1_SIZE, "a pattern from before the drums must be the start of one");
+/* the steps follow the header, so a pattern's header and first 16 steps are as they were kept before */
+_Static_assert(offsetof(pattern_t, s) == 4 && sizeof(step_t) == 2, "the header, then the steps");
 _Static_assert(DRUM_COUNT <= 16, "a bit a drum");
 
 static STEPS_RAM pattern_t s_pat[STEPS_PATTERNS];
@@ -53,6 +53,7 @@ static uint8_t nn(const char *s)
 static void fill(pattern_t *p, int swing, const char *const notes[16], const char *flags)
 {
     p->len = 16; p->gate = 50; p->swing = (uint8_t)swing; p->spare = 0;
+    for (int i = 16; i < STEPS_MAX; i++) p->s[i] = (step_t){ 48, 0 };   /* (the second bar: empty) */
     for (int i = 0; i < 16; i++) {
         if (!notes[i]) { p->s[i] = (step_t){ 48, 0 }; continue; }
         uint8_t f = ST_ON;
@@ -104,6 +105,19 @@ bool steps_default_notes(int i, const pattern_t *p)
     pattern_t d;
     make_default(i, &d);
     return memcmp(&d, p, STEPS_PATTERN_V1_SIZE) == 0;
+}
+
+void steps_from_v2(pattern_t *p, const uint8_t *v2, bool drums)
+{
+    memset(p, 0, sizeof(*p));
+    for (int i = 0; i < STEPS_MAX; i++) p->s[i].note = 48;
+    memcpy(p, v2, STEPS_PATTERN_V1_SIZE);       /* the header and the 16 steps */
+    if (p->len < 1 || p->len > STEPS_V2_MAX) p->len = STEPS_V2_MAX;
+    if (!drums) return;
+    for (int i = 0; i < STEPS_V2_MAX; i++) {    /* then 16 drum words and 16 accent words (little-endian, as kept) */
+        p->drums[i] = (uint16_t)(v2[STEPS_PATTERN_V1_SIZE + 2 * i] | v2[STEPS_PATTERN_V1_SIZE + 2 * i + 1] << 8);
+        p->drum_acc[i] = (uint16_t)(v2[STEPS_PATTERN_V1_SIZE + 32 + 2 * i] | v2[STEPS_PATTERN_V1_SIZE + 32 + 2 * i + 1] << 8);
+    }
 }
 
 void steps_init(void)
