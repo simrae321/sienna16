@@ -3,11 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /*
- * Keyboards other than the KeyLab: their knobs' CC numbers turned into the KeyLab's, so each knob
- * sets the setting wanted (the synth and the pages know their settings by the KeyLab's CCs).
+ * Keyboards other than the KeyLab: their knobs turned into the KeyLab's CCs, so each knob sets the
+ * setting wanted (the synth and the pages know their settings by the KeyLab's CCs).
  *
- * Akai MPK Mini Play mk3 (its factory setting, FAV 1): four knobs in two banks, CC 70-73 (Bank A)
- * and 74-77 (Bank B). Two layouts, chosen by the screen (kbmap_layout):
+ * Akai MPK Mini Play mk3: four knobs in two banks. Out of the box they work its own sounds and send
+ * General MIDI controllers: Bank A CC 74 (filter), 71 (resonance), 91 (reverb), 93 (chorus); Bank B
+ * CC 73 (attack), 72 (release), then its EQ low and high as NRPN 55/0 and 55/3 (CC 99 55, CC 98 0 or
+ * 3, then the value on CC 6, data entry), as the user's keyboard showed (26 Dec).
+ *
+ * Two layouts, chosen by the screen (kbmap_layout):
  *   KB_MAIN, everywhere but the Analogue editor (the sound's settings on the main screen):
  *     Bank A: Brightness, Attack, Decay, Release
  *     Bank B: Vibrato, Chorus, Delay level, Reverb level
