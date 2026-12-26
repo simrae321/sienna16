@@ -9,6 +9,7 @@
  * and a code in the first byte, then the MIDI message itself. We keep one IN transfer waiting
  * at all times, so a key reaches us within a USB frame (1 ms at full speed). */
 #include "usb_midi.h"
+#include "kbmap.h"
 #include <string.h>
 #include <stdio.h>
 #include "esp_log.h"
@@ -104,7 +105,7 @@ static void in_done(usb_transfer_t *t)
         for (int i = 0; i < n; i += 4) {
             midi_msg_t m;
             const uint8_t *p = &t->data_buffer[i];
-            if (midi_from_usb(p, &m)) { if (s_cb) s_cb(&m, s_cb_arg); }
+            if (midi_from_usb(p, &m)) { kbmap_msg(&m); if (s_cb) s_cb(&m, s_cb_arg); }
             else if ((p[0] & 0x0F) >= 0x5 && (p[0] & 0x0F) <= 0x7 && (p[0] >> 4) < 4) sx[p[0] >> 4]++;   /* a SysEx ends */
         }
         taskENTER_CRITICAL(&s_mux);
@@ -183,6 +184,7 @@ static void open_dev(int addr)
     s_st.pid = dd->idProduct;
     s_st.cables = cables;
     taskEXIT_CRITICAL(&s_mux);
+    if (kbmap_select(name)) ESP_LOGI(TAG, "%s: its knobs mapped (kbmap.h)", name);
     ESP_LOGI(TAG, "%s (%04x:%04x, %s speed): MIDI interface %d, endpoint 0x%02x, %u-byte packets, %u port(s)",
              name, dd->idVendor, dd->idProduct, s_st.high_speed ? "high" : "full", intf, ep, mps, cables);
 }
@@ -206,6 +208,7 @@ static void close_dev(void)
     taskENTER_CRITICAL(&s_mux);
     s_st.connected = false;
     taskEXIT_CRITICAL(&s_mux);
+    kbmap_select("");
     ESP_LOGI(TAG, "keyboard unplugged");
     if (s_cb) {                                             /* nothing left sounding */
         midi_msg_t off = { .cable = 0, .status = MIDI_CC, .d1 = 123, .d2 = 0 };
