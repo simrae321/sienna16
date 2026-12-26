@@ -124,6 +124,10 @@ with the second bar empty.
   32 MB PSRAM, 1024 × 600 touchscreen).
 - **A USB MIDI keyboard** in the board's USB host port. Any class-compliant keyboard works; fader 9
   on an Arturia KeyLab Essential mk3 (or CC 7 on any keyboard) is the volume.
+  An **Akai MPK Mini Play mk3** is recognised by name and its knobs (as they send for its own sounds)
+  set: on the main screen, Bank A Brightness, Attack, Decay and Release, and Bank B Vibrato, Chorus,
+  Delay level and Reverb level; in the Analogue editor, as on Amber 16, Bank A Cutoff, Resonance,
+  Filter env and LFO > filter, and Bank B the amp envelope's attack, decay, sustain and release.
 - **A microSD card** (optional, FAT-formatted), for patch banks. Put `.syx` files at the top of the
   card, in a folder called `sienna`, or in folders inside `sienna` (one level down). Standard 32-voice
   DX7 banks, single-voice dumps and bare 4096-byte banks are all read. A file holding a bank is a

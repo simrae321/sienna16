@@ -33,6 +33,7 @@
 #include "chordmem.h"
 #include "soundfx.h"
 #include "perf_ui.h"
+#include "kbmap.h"
 #include "arp_ui.h"
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
@@ -1490,6 +1491,7 @@ static void refresh(lv_timer_t *t)
     filter_ui_tick();                               /* the filter: its button, its page, its settings */
     arp_ui_tick();                                  /* the arpeggiator: its button, its page */
     steps_ui_tick();                                /* the steps: the same */
+    kbmap_layout(anedit_is_open() ? KB_ANALOG : KB_MAIN);   /* (an MPK Mini Play's knobs: kbmap.h) */
     mon_t m;
     LOCK();
     if (s_m.changes == seen) { UNLOCK(); return; }
